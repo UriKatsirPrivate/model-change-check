@@ -12,7 +12,7 @@ from conftest import StubTargetExecutor, make_inspect_request
 runner = CliRunner()
 
 
-def test_cli_inspect_holds_and_writes_html(
+def test_cli_inspect_holds_and_writes_json(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -26,9 +26,9 @@ def test_cli_inspect_holds_and_writes_html(
 
     monkeypatch.setattr("model_change_check.inspector.build_executor", _stub_builder)
 
-    html_out = tmp_path / "report.html"
-    res = runner.invoke(app, ["inspect", str(suite_path), "--html", str(html_out)])
+    json_out = tmp_path / "report.json"
+    res = runner.invoke(app, ["inspect", str(suite_path), "--json", str(json_out)])
     assert res.exit_code == 1
     assert "HOLD" in res.stdout
-    assert html_out.is_file()
-    assert "Model-Change Check" in html_out.read_text(encoding="utf-8")
+    assert json_out.is_file()
+    assert '"verdict": "HOLD"' in json_out.read_text(encoding="utf-8")

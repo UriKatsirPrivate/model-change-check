@@ -20,7 +20,7 @@ def test_health_and_security_headers() -> None:
     assert "default-src 'self'" in res.headers["content-security-policy"]
 
 
-def test_inspect_stream_and_html_export_escapes_xss(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inspect_stream_emits_progress_and_complete(monkeypatch: pytest.MonkeyPatch) -> None:
     def _stub_builder(spec: TargetSpec, **_: object) -> StubTargetExecutor:
         if spec.label == "Candidate":
             return StubTargetExecutor(spec.model, fail_schema_ids={"case-001"})
@@ -28,8 +28,7 @@ def test_inspect_stream_and_html_export_escapes_xss(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("model_change_check.inspector.build_executor", _stub_builder)
     client = TestClient(create_app())
-    xss = "<script>alert('xss')</script>"
-    payload = make_inspect_request(repeats=1).model_copy(update={"suite_name": xss}).model_dump()
+    payload = make_inspect_request(repeats=1).model_dump()
 
     with client.stream("POST", "/api/inspect/stream", json=payload) as resp:
         assert resp.status_code == 200
@@ -38,14 +37,10 @@ def test_inspect_stream_and_html_export_escapes_xss(monkeypatch: pytest.MonkeyPa
             for line in resp.iter_lines()
             if line.startswith("data:")
         ]
+    assert any(ev["type"] == "progress" for ev in events)
     assert events[-1]["type"] == "complete"
     report = events[-1]["report"]
     assert report["gate"]["verdict"] == "HOLD"
-
-    html_res = client.post("/api/report/html", json={"report": report})
-    assert html_res.status_code == 200
-    assert "<script>" not in html_res.text
-    assert "&lt;script&gt;" in html_res.text
 
 
 def test_optional_api_key_guard(monkeypatch: pytest.MonkeyPatch) -> None:

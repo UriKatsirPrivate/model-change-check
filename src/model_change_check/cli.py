@@ -10,7 +10,7 @@ import uvicorn
 import yaml
 
 from model_change_check.inspector import run_upgrade_check
-from model_change_check.report import render_upgrade_html, render_upgrade_markdown
+from model_change_check.report import render_upgrade_markdown
 from model_change_check.schemas import InspectRequest
 
 app = typer.Typer(
@@ -49,7 +49,6 @@ def inspect(
     baseline_model: str | None = typer.Option(None, "--baseline-model", help="Override baseline model ID."),
     candidate_model: str | None = typer.Option(None, "--candidate-model", help="Override candidate model ID."),
     repeats: int | None = typer.Option(None, "--repeats", help="Override repeats per case (1..5)."),
-    html_out: Path | None = typer.Option(None, "--html", help="Write self-contained HTML report."),
     json_out: Path | None = typer.Option(None, "--json", help="Write JSON UpgradeReport."),
 ) -> None:
     """Run baseline vs. candidate replay and exit 0 (SHIP) or 1 (HOLD)."""
@@ -75,8 +74,6 @@ def inspect(
 
     md = render_upgrade_markdown(report)
     typer.echo(md)
-    if html_out is not None:
-        _write_text(html_out, render_upgrade_html(report))
     if json_out is not None:
         _write_text(json_out, report.model_dump_json(indent=2) + "\n")
 

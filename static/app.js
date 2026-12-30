@@ -4,6 +4,7 @@ const state = {
   defaultProject: "",
   lastReport: null,
   lastRunSignature: null,
+  activeView: "setup", // "setup" | "running" | "results"
   activeFilter: "all",
   activeAbort: null,
   timerId: null,
@@ -12,34 +13,18 @@ const state = {
 };
 
 const els = {
+  viewSwitcher: document.getElementById("view-switcher"),
+  btnViewSetup: document.getElementById("btn-view-setup"),
+  btnViewResults: document.getElementById("btn-view-results"),
+  verdictPill: document.getElementById("verdict-pill"),
+
+  resultsBar: document.getElementById("results-bar"),
   configSummaryBtn: document.getElementById("config-summary-btn"),
   summaryModels: document.getElementById("summary-models"),
   summaryMeta: document.getElementById("summary-meta"),
-  btnOpenDrawer: document.getElementById("btn-open-drawer"),
-  btnCloseDrawer: document.getElementById("btn-close-drawer"),
-  btnDrawerDone: document.getElementById("btn-drawer-done"),
-  drawer: document.getElementById("setup-drawer"),
-  baselineModel: document.getElementById("baseline-model"),
-  candidateModel: document.getElementById("candidate-model"),
-  repeatsInput: document.getElementById("repeats-input"),
-  projectInput: document.getElementById("project-input"),
-  baselinePrompt: document.getElementById("baseline-prompt"),
-  candidatePrompt: document.getElementById("candidate-prompt"),
-  baselinePromptMeta: document.getElementById("baseline-prompt-meta"),
-  candidatePromptMeta: document.getElementById("candidate-prompt-meta"),
-  casesJson: document.getElementById("cases-json"),
-  casesStatus: document.getElementById("cases-status"),
-  btnInspect: document.getElementById("btn-run-inspect"),
-  btnStartConfigure: document.getElementById("btn-start-configure"),
-  btnClearSetup: document.getElementById("btn-clear-setup"),
-  btnSamplePass: document.getElementById("btn-sample-pass"),
-  btnSampleHold: document.getElementById("btn-sample-hold"),
-  btnInsertSampleCase: document.getElementById("btn-insert-sample-case"),
-  btnEmptyRun: document.getElementById("btn-empty-run"),
-  btnEmptyConfig: document.getElementById("btn-empty-config"),
-  btnOverviewRun: document.getElementById("btn-overview-run"),
-  btnBreakagesRun: document.getElementById("btn-breakages-run"),
-  btnExport: document.getElementById("btn-export-html"),
+  btnEditSetup: document.getElementById("btn-edit-setup"),
+  btnRerunInspect: document.getElementById("btn-rerun-inspect"),
+
   progressStrip: document.getElementById("progress-strip"),
   progressTitle: document.getElementById("progress-title"),
   progress: document.getElementById("run-progress"),
@@ -47,6 +32,48 @@ const els = {
   progressElapsed: document.getElementById("progress-elapsed"),
   btnCancelRun: document.getElementById("btn-cancel-run"),
   statusText: document.getElementById("status-text"),
+
+  errorBanner: document.getElementById("error-banner"),
+
+  // Setup View
+  setupView: document.getElementById("setup-view"),
+  btnExampleShip: document.getElementById("btn-example-ship"),
+  btnExampleHold: document.getElementById("btn-example-hold"),
+  btnClearSetup: document.getElementById("btn-clear-setup"),
+  samePromptToggle: document.getElementById("same-prompt-toggle"),
+  baselineModel: document.getElementById("baseline-model"),
+  candidateModel: document.getElementById("candidate-model"),
+  baselinePromptLabel: document.getElementById("baseline-prompt-label"),
+  baselinePrompt: document.getElementById("baseline-prompt"),
+  baselinePromptMeta: document.getElementById("baseline-prompt-meta"),
+  candidatePromptMirror: document.getElementById("candidate-prompt-mirror"),
+  btnCustomizeCandPrompt: document.getElementById("btn-customize-cand-prompt"),
+  candidatePromptField: document.getElementById("candidate-prompt-field"),
+  candidatePrompt: document.getElementById("candidate-prompt"),
+  candidatePromptMeta: document.getElementById("candidate-prompt-meta"),
+  projectInput: document.getElementById("project-input"),
+  repeatsInput: document.getElementById("repeats-input"),
+  casesJson: document.getElementById("cases-json"),
+  casesStatus: document.getElementById("cases-status"),
+
+  // Gate Rules
+  gateSummaryChip: document.getElementById("gate-summary-chip"),
+  gateMaxViolations: document.getElementById("gate-max-violations"),
+  gateDeltaMode: document.getElementById("gate-delta-mode"),
+  gateDeltaAmountWrap: document.getElementById("gate-delta-amount-wrap"),
+  gateDeltaAmount: document.getElementById("gate-delta-amount"),
+  gateMinDeltaHint: document.getElementById("gate-min-delta-hint"),
+  gateCiMargin: document.getElementById("gate-ci-margin"),
+  gateMaxCostPct: document.getElementById("gate-max-cost-pct"),
+  gateMaxLatencyPct: document.getElementById("gate-max-latency-pct"),
+  gateMaxP95: document.getElementById("gate-max-p95"),
+  btnResetGate: document.getElementById("btn-reset-gate"),
+
+  setupReadiness: document.getElementById("setup-readiness"),
+  btnBackToResults: document.getElementById("btn-back-to-results"),
+  btnRunInspect: document.getElementById("btn-run-inspect"),
+
+  // Running View
   runningState: document.getElementById("running-state"),
   runningTitle: document.getElementById("running-title"),
   runningSubtitle: document.getElementById("running-subtitle"),
@@ -55,28 +82,17 @@ const els = {
   runningStep: document.getElementById("running-step"),
   runningMetrics: document.getElementById("running-metrics"),
   btnRunningCancel: document.getElementById("btn-running-cancel"),
-  errorBanner: document.getElementById("error-banner"),
-  emptyState: document.getElementById("empty-state"),
-  blankSetupView: document.getElementById("blank-setup-view"),
-  readySetupView: document.getElementById("ready-setup-view"),
-  emptyModeTag: document.getElementById("empty-mode-tag"),
-  emptyModels: document.getElementById("empty-models"),
-  emptyDetails: document.getElementById("empty-details"),
+
+  // Results View
   resultsStage: document.getElementById("results-stage"),
-  gateSummary: document.getElementById("gate-summary"),
-  verdictPill: document.getElementById("verdict-pill"),
   verdictBanner: document.getElementById("verdict-banner"),
   verdictBadge: document.getElementById("verdict-badge"),
   inspectModeBadge: document.getElementById("inspect-mode-badge"),
   verdictMeta: document.getElementById("verdict-meta"),
   recBanner: document.getElementById("recommendation-banner"),
-  overviewEmpty: document.getElementById("overview-empty"),
-  overviewContent: document.getElementById("overview-content"),
-  breakagesEmpty: document.getElementById("breakages-empty"),
-  breakagesContent: document.getElementById("breakages-content"),
   kpiPass: document.getElementById("kpi-pass"),
   kpiPassDelta: document.getElementById("kpi-pass-delta"),
-  kpiCi: document.getElementById("kpi-ci"),
+  kpiPassSub: document.getElementById("kpi-pass-sub"),
   kpiBreakages: document.getElementById("kpi-breakages"),
   kpiBreakagesSub: document.getElementById("kpi-breakages-sub"),
   kpiMcnemar: document.getElementById("kpi-mcnemar"),
@@ -86,10 +102,62 @@ const els = {
   kpiLatency: document.getElementById("kpi-latency"),
   countDiffs: document.getElementById("count-diffs"),
   countBreakages: document.getElementById("count-breakages"),
+  countGate: document.getElementById("count-gate"),
   diffsTbody: document.getElementById("diffs-tbody"),
   schemaTbody: document.getElementById("schema-tbody"),
   toolTbody: document.getElementById("tool-tbody"),
+  gateReasonsList: document.getElementById("gate-reasons-list"),
+  statCi: document.getElementById("stat-ci"),
+  statMcnemar: document.getElementById("stat-mcnemar"),
+  statPassk: document.getElementById("stat-passk"),
 };
+
+const EXAMPLE_PROMPT_CLEAN = [
+  "You are a concise production incident triage assistant.",
+  "Always be polite and professional in your tone.",
+  "Summarize the incident clearly based only on the provided details.",
+  "Return a single valid JSON object with keys: service, root_cause, recommended_action.",
+  "Do not wrap the JSON in markdown fences or add extra commentary.",
+].join("\n");
+
+const EXAMPLE_PROMPT_REGRESSION = [
+  "You are a concise production incident triage assistant.",
+  "Summarize the incident clearly based only on the provided details.",
+  "For checkout incidents, return a single valid JSON object with keys: service, root_cause, recommended_action.",
+  "For billing or auth incidents, return a single valid JSON object with keys: service, summary, next_steps.",
+  "Do not wrap the JSON in markdown fences or add extra commentary.",
+].join("\n");
+
+const EXAMPLE_CASES = [
+  {
+    case_id: "case-001",
+    group_id: "checkout",
+    prompt: "checkout-api p99 latency spiked from 180ms to 8.4s after deploy rev-1402 shrunk db_pool_size from 50 to 5. Summarize the incident in valid JSON.",
+    require_valid_json: true,
+    expected_json_keys: ["service", "root_cause", "recommended_action"],
+  },
+  {
+    case_id: "case-002",
+    group_id: "checkout",
+    prompt: "checkout-api returned HTTP 504 errors to payments clients after rev-1402 exhausted the 5-connection DB pool. Summarize the incident in valid JSON.",
+    require_valid_json: true,
+    expected_json_keys: ["service", "root_cause", "recommended_action"],
+  },
+  {
+    case_id: "case-003",
+    group_id: "billing",
+    prompt: "billing-exporter nightly jobs failed with PERMISSION_DENIED because billing-worker lost roles/bigquery.dataEditor in rev-1601. Summarize the incident in valid JSON.",
+    require_valid_json: true,
+    expected_json_keys: ["service", "root_cause", "recommended_action"],
+  },
+  {
+    case_id: "case-004",
+    group_id: "auth",
+    prompt: "auth-gateway pods are OOMKilling under the 256MB cap after rev-1804 introduced an unbounded session cache. Summarize the incident in valid JSON.",
+    require_valid_json: true,
+    expected_json_keys: ["service", "root_cause", "recommended_action"],
+  },
+];
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -129,8 +197,8 @@ function showError(msg) {
   els.errorBanner.hidden = false;
 }
 
-// Reusable Accessible Tablist Controller (with optional beforematch for until-found panels)
-function setupTabs(tablistEl, panelEls, useUntilFound) {
+// Accessible Tablist Controller (Results tabs)
+function setupTabs(tablistEl, panelEls) {
   const tabs = Array.from(tablistEl.querySelectorAll('[role="tab"]'));
 
   function activate(selectedTab, focusTab = false) {
@@ -143,7 +211,7 @@ function setupTabs(tablistEl, panelEls, useUntilFound) {
         panel.removeAttribute("hidden");
         panel.tabIndex = 0;
       } else {
-        panel.setAttribute("hidden", useUntilFound ? "until-found" : "");
+        panel.setAttribute("hidden", "until-found");
         panel.removeAttribute("tabindex");
       }
     });
@@ -169,11 +237,9 @@ function setupTabs(tablistEl, panelEls, useUntilFound) {
     });
   });
 
-  if (useUntilFound) {
-    panelEls.forEach((panel, idx) => {
-      panel.addEventListener("beforematch", () => activate(tabs[idx]));
-    });
-  }
+  panelEls.forEach((panel, idx) => {
+    panel.addEventListener("beforematch", () => activate(tabs[idx]));
+  });
 
   return { activate, tabs };
 }
@@ -183,127 +249,45 @@ const mainTabs = setupTabs(
   [
     document.getElementById("panel-overview"),
     document.getElementById("panel-breakages"),
-  ],
-  true
+    document.getElementById("panel-gate"),
+  ]
 );
 
-const drawerTabs = setupTabs(
-  document.querySelector(".drawer-tabs"),
-  [
-    document.getElementById("dpanel-models"),
-    document.getElementById("dpanel-prompts"),
-    document.getElementById("dpanel-cases"),
-  ],
-  false
-);
+// View Switcher (Setup <-> Running <-> Results)
+function showView(view) {
+  state.activeView = view;
+  const hasReport = Boolean(state.lastReport);
 
-// Slide-Over Setup Drawer with Modern Web Guidance fallbacks (closedby + top-layer exit)
-let supportsDisplayTransition;
-function canTransitionDisplay() {
-  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
-  if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
-    return false;
-  }
-  const probe = document.createElement("div");
-  probe.className = "display-probe";
-  document.body.appendChild(probe);
-  getComputedStyle(probe).display;
-  probe.classList.add("is-hidden");
-  supportsDisplayTransition = getComputedStyle(probe).display === "block";
-  probe.remove();
-  return supportsDisplayTransition;
+  els.setupView.hidden = view !== "setup";
+  els.runningState.hidden = view !== "running";
+  els.resultsStage.hidden = view !== "results";
+  els.resultsBar.hidden = view !== "results";
+
+  els.viewSwitcher.hidden = !hasReport || view === "running";
+  els.btnBackToResults.hidden = !hasReport;
+  els.btnViewSetup.classList.toggle("is-active", view === "setup");
+  els.btnViewResults.classList.toggle("is-active", view === "results");
 }
 
-function supportsTopLayerExit() {
-  return Boolean(window.CSS?.supports?.("overlay", "auto") && canTransitionDisplay());
-}
-
-function openDrawer(tabId) {
-  if (tabId) {
-    const targetTab = document.getElementById(tabId);
-    if (targetTab) drawerTabs.activate(targetTab);
-  }
-  els.drawer.removeAttribute("data-closing");
-  if (!els.drawer.open) {
-    els.drawer.showModal();
-  }
-  els.btnOpenDrawer.setAttribute("aria-expanded", "true");
-}
-
-async function closeDrawer() {
-  if (!els.drawer.open) return;
-  if (!supportsTopLayerExit()) {
-    els.drawer.setAttribute("data-closing", "");
-    const animations = els.drawer.getAnimations({ subtree: true });
-    if (animations.length > 0) {
-      await Promise.race([
-        Promise.allSettled(animations.map((a) => a.finished)),
-        new Promise((r) => setTimeout(r, 400)),
-      ]);
-    }
-    if (!els.drawer.hasAttribute("data-closing")) return;
-    els.drawer.removeAttribute("data-closing");
-  }
-  els.drawer.close();
-}
-
-els.drawer.addEventListener("close", () => {
-  els.btnOpenDrawer.setAttribute("aria-expanded", "false");
-  updateConfigSummary();
-});
-
-els.drawer.addEventListener("cancel", (ev) => {
-  if (!supportsTopLayerExit() && ev.cancelable) {
-    ev.preventDefault();
-    closeDrawer();
-  }
-});
-
-// Fallback for browsers without closedby="any" (e.g. Safari)
-if (!("closedBy" in HTMLDialogElement.prototype)) {
-  els.drawer.addEventListener("click", (ev) => {
-    if (ev.target !== els.drawer) return;
-    const rect = els.drawer.getBoundingClientRect();
-    const inContent =
-      rect.top <= ev.clientY &&
-      ev.clientY <= rect.top + rect.height &&
-      rect.left <= ev.clientX &&
-      ev.clientX <= rect.left + rect.width;
-    if (!inContent) closeDrawer();
-  });
-}
-
-// Live metadata helpers inside the Setup Drawer + Command Bar
+// Prompt & Cases Helpers
 function countPromptMeta(text) {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
   const tokens = text.trim() ? Math.max(1, Math.round(text.trim().length / 4)) : 0;
   return `${lines.length} line${lines.length === 1 ? "" : "s"} · ~${tokens} tok`;
 }
 
-const SAMPLE_PROMPT_PASS = [
-  "You are a concise production incident triage assistant.",
-  "Always be polite and professional in your tone.",
-  "Summarize the incident clearly based only on the provided details.",
-  "Return a single valid JSON object with keys: service, root_cause, recommended_action.",
-  "Do not wrap the JSON in markdown fences or add extra commentary.",
-].join("\n");
+function getEffectiveCandidatePrompt() {
+  return els.samePromptToggle.checked ? els.baselinePrompt.value : els.candidatePrompt.value;
+}
 
-const SAMPLE_PROMPT_HOLD_CANDIDATE = [
-  "You are a concise production incident triage assistant.",
-  "Summarize the incident clearly based only on the provided details.",
-  "Return a single valid JSON object with keys: service, summary, next_steps.",
-  "Do not wrap the JSON in markdown fences or add extra commentary.",
-].join("\n");
-
-const SAMPLE_CASE_TEMPLATE = [
-  {
-    case_id: "case-001",
-    group_id: "core",
-    prompt: "Summarize the incident root cause in valid JSON.",
-    require_valid_json: true,
-    expected_json_keys: ["service", "root_cause", "recommended_action"],
-  },
-];
+function syncPromptModeUI() {
+  const same = els.samePromptToggle.checked;
+  els.candidatePromptMirror.hidden = !same;
+  els.candidatePromptField.hidden = same;
+  els.baselinePromptLabel.replaceChildren();
+  els.baselinePromptLabel.appendChild(document.createTextNode(same ? "Shared System Prompt " : "Baseline System Prompt "));
+  els.baselinePromptLabel.appendChild(el("em", "optional-tag", "(optional)"));
+}
 
 function parseCasesCount() {
   const raw = els.casesJson.value.trim();
@@ -329,6 +313,104 @@ function parseCasesCount() {
   }
 }
 
+// Gate Rules (sign-safe UI -> evallab.GateConfig)
+function parseOptionalNumber(inputEl, { min = -Infinity, max = Infinity } = {}) {
+  const raw = inputEl.value.trim();
+  if (!raw) return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return null;
+  return Math.max(min, Math.min(max, num));
+}
+
+function buildGateConfig() {
+  const maxViolRaw = parseOptionalNumber(els.gateMaxViolations, { min: 0 });
+  const mode = els.gateDeltaMode.value;
+  const deltaAmt = parseOptionalNumber(els.gateDeltaAmount, { min: 0, max: 100 }) ?? 0;
+  let minDelta = 0.0;
+  if (mode === "allow_drop") {
+    minDelta = Number((-deltaAmt / 100).toFixed(4));
+  } else if (mode === "require_gain") {
+    minDelta = Number((deltaAmt / 100).toFixed(4));
+  }
+
+  const ciMargin = parseOptionalNumber(els.gateCiMargin, { min: 0, max: 100 });
+  const ciFloor = ciMargin === null ? -0.02 : Number((-ciMargin / 100).toFixed(4));
+
+  const maxCostPct = parseOptionalNumber(els.gateMaxCostPct, { min: 0 });
+  const maxLatPct = parseOptionalNumber(els.gateMaxLatencyPct, { min: 0 });
+  const maxP95 = parseOptionalNumber(els.gateMaxP95, { min: 1 });
+
+  return {
+    bootstrap_samples: 1000,
+    seed: 42,
+    max_hard_invariant_failures: maxViolRaw === null ? 0 : Math.floor(maxViolRaw),
+    min_delta: minDelta,
+    max_regression_ci_low: ciFloor,
+    max_cost_increase_ratio: maxCostPct === null ? null : Number((maxCostPct / 100).toFixed(4)),
+    max_latency_increase_ratio: maxLatPct === null ? null : Number((maxLatPct / 100).toFixed(4)),
+    max_p95_latency_ms: maxP95,
+  };
+}
+
+function isCustomGateConfig(cfg) {
+  return (
+    cfg.max_hard_invariant_failures !== 0 ||
+    cfg.min_delta !== 0 ||
+    cfg.max_regression_ci_low !== -0.02 ||
+    cfg.max_cost_increase_ratio !== null ||
+    cfg.max_latency_increase_ratio !== null ||
+    cfg.max_p95_latency_ms !== null
+  );
+}
+
+function updateGateUI(cfg) {
+  const mode = els.gateDeltaMode.value;
+  els.gateDeltaAmountWrap.hidden = mode === "match";
+  const amt = parseOptionalNumber(els.gateDeltaAmount, { min: 0, max: 100 }) ?? 0;
+
+  if (mode === "match") {
+    els.gateMinDeltaHint.textContent = "Candidate pass rate must at least match baseline.";
+    els.gateMinDeltaHint.className = "field-hint";
+  } else if (mode === "allow_drop") {
+    els.gateMinDeltaHint.textContent = `Allows up to a ${amt}% net pass-rate drop vs. baseline.`;
+    els.gateMinDeltaHint.className = "field-hint";
+  } else {
+    els.gateMinDeltaHint.textContent = `Candidate must beat baseline by at least +${amt}% (cannot pass if baseline is already 100%).`;
+    els.gateMinDeltaHint.className = "field-hint field-hint-warn";
+  }
+
+  const custom = isCustomGateConfig(cfg);
+  if (!custom) {
+    els.gateSummaryChip.textContent = "Strict defaults · 0 violations, no pass-rate drop";
+    els.gateSummaryChip.className = "disclosure-chip";
+  } else {
+    const parts = [];
+    if (cfg.max_hard_invariant_failures > 0) {
+      parts.push(`≤${cfg.max_hard_invariant_failures} violations`);
+    } else {
+      parts.push("0 violations");
+    }
+    if (cfg.min_delta < 0) parts.push(`≤${Math.round(Math.abs(cfg.min_delta) * 100)}% drop`);
+    else if (cfg.min_delta > 0) parts.push(`≥+${Math.round(cfg.min_delta * 100)}% gain`);
+    if (cfg.max_cost_increase_ratio !== null) parts.push(`cost ≤+${Math.round(cfg.max_cost_increase_ratio * 100)}%`);
+    if (cfg.max_latency_increase_ratio !== null) parts.push(`latency ≤+${Math.round(cfg.max_latency_increase_ratio * 100)}%`);
+    if (cfg.max_p95_latency_ms !== null) parts.push(`p95 ≤${cfg.max_p95_latency_ms}ms`);
+    els.gateSummaryChip.textContent = `Custom · ${parts.join(", ")}`;
+    els.gateSummaryChip.className = "disclosure-chip disclosure-chip-custom";
+  }
+  return custom;
+}
+
+function resetGateDefaults() {
+  els.gateMaxViolations.value = "0";
+  els.gateDeltaMode.value = "match";
+  els.gateDeltaAmount.value = "5";
+  els.gateCiMargin.value = "2";
+  els.gateMaxCostPct.value = "";
+  els.gateMaxLatencyPct.value = "";
+  els.gateMaxP95.value = "";
+}
+
 function getReadiness() {
   const base = els.baselineModel.value.trim();
   const cand = els.candidateModel.value.trim();
@@ -347,87 +429,62 @@ function getConfigSignature() {
     repeats: els.repeatsInput.value,
     project: els.projectInput.value.trim(),
     basePrompt: els.baselinePrompt.value,
-    candPrompt: els.candidatePrompt.value,
+    candPrompt: getEffectiveCandidatePrompt(),
     cases: els.casesJson.value.trim(),
+    gate: buildGateConfig(),
   });
 }
 
-function updateCommandButtons() {
-  const isSettled = Boolean(state.lastReport && state.lastRunSignature === getConfigSignature());
-  els.btnOpenDrawer.className = isSettled ? "btn btn-primary" : "btn btn-secondary";
-  els.btnInspect.className = isSettled ? "btn btn-secondary" : "btn btn-primary";
-  els.btnInspect.textContent = isSettled ? "Re-run" : "Run Upgrade Check";
-}
-
-function resetResults() {
-  state.lastReport = null;
-  state.lastRunSignature = null;
-  state.activeFilter = "all";
-  els.resultsStage.hidden = true;
-  els.gateSummary.hidden = true;
-  els.emptyState.hidden = false;
-  els.overviewEmpty.hidden = false;
-  els.overviewContent.hidden = true;
-  els.breakagesEmpty.hidden = false;
-  els.breakagesContent.hidden = true;
-  els.countDiffs.hidden = true;
-  els.countBreakages.hidden = true;
-  els.verdictPill.textContent = "READY";
-  els.verdictPill.className = "badge badge-neutral";
-  els.btnExport.disabled = true;
-  updateCommandButtons();
-  showError("");
-}
-
 function updateConfigSummary() {
+  syncPromptModeUI();
   const r = getReadiness();
+  const gateCfg = buildGateConfig();
+  const customGate = updateGateUI(gateCfg);
   const repeats = Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 1));
   const casesLabel =
     r.caseCount === null
       ? "invalid JSON"
       : `${r.caseCount} case${r.caseCount === 1 ? "" : "s"}`;
   const runsLabel = repeats === 1 ? "1 run" : `${repeats} runs`;
+  const gateSuffix = customGate ? " · custom gate" : "";
 
-  if (r.canInspect) {
-    const modelsText = `${r.base} → ${r.cand}`;
-    els.summaryModels.textContent = modelsText;
-    els.summaryMeta.textContent = `Vertex AI · ${runsLabel} · ${casesLabel}`;
-    els.emptyModels.textContent = modelsText;
-    els.emptyDetails.textContent = `${casesLabel} · ${runsLabel} each`;
-    els.emptyModeTag.textContent = "Live Vertex AI";
-    els.emptyModeTag.className = "mode-badge mode-badge-live";
-    els.blankSetupView.hidden = true;
-    els.readySetupView.hidden = false;
+  els.summaryModels.textContent = r.base || r.cand ? `${r.base || "?"} → ${r.cand || "?"}` : "Not configured";
+  els.summaryMeta.textContent = r.canInspect
+    ? `Vertex AI · ${runsLabel} · ${casesLabel}${gateSuffix}`
+    : `Live Vertex AI${gateSuffix}`;
+
+  const missing = [];
+  if (!r.base) missing.push("Baseline model");
+  if (!r.cand) missing.push("Candidate model");
+  if (!r.hasProject) missing.push("GCP Project ID");
+  if (r.caseCount === null) missing.push("valid Cases JSON");
+  else if (!r.hasCases) missing.push("≥1 test case");
+
+  if (missing.length) {
+    els.setupReadiness.textContent = `Missing: ${missing.join(", ")}`;
+    els.setupReadiness.className = "setup-readiness";
   } else {
-    els.summaryModels.textContent = r.base || r.cand ? `${r.base || "?"} → ${r.cand || "?"}` : "Not configured";
-    els.summaryMeta.textContent = "Live Vertex AI";
-    els.blankSetupView.hidden = false;
-    els.readySetupView.hidden = true;
+    els.setupReadiness.textContent = `Ready · ${r.base} → ${r.cand} · ${casesLabel} · ${runsLabel} each${gateSuffix}`;
+    els.setupReadiness.className = "setup-readiness setup-readiness-ready";
   }
 
-  els.btnInspect.disabled = !r.canInspect;
-  els.btnEmptyRun.disabled = !r.canInspect;
+  const busy = Boolean(state.activeAbort);
+  els.btnRunInspect.disabled = !r.canInspect || busy;
+  els.btnRerunInspect.disabled = !r.canInspect || busy;
+
+  const isSettled = Boolean(state.lastReport && state.lastRunSignature === getConfigSignature());
+  els.btnEditSetup.className = isSettled ? "btn btn-primary" : "btn btn-secondary";
+  els.btnRerunInspect.className = isSettled ? "btn btn-secondary" : "btn btn-primary";
+  els.btnRerunInspect.textContent = isSettled ? "Re-run" : "Run Upgrade Check";
+
   els.baselinePromptMeta.textContent = countPromptMeta(els.baselinePrompt.value);
   els.candidatePromptMeta.textContent = countPromptMeta(els.candidatePrompt.value);
-  updateCommandButtons();
-}
-
-function resetToBlank() {
-  els.baselineModel.value = "";
-  els.candidateModel.value = "";
-  els.repeatsInput.value = "1";
-  els.projectInput.value = state.defaultProject || "";
-  els.baselinePrompt.value = "";
-  els.candidatePrompt.value = "";
-  els.casesJson.value = "";
-  resetResults();
-  updateConfigSummary();
 }
 
 function buildInspectPayload() {
   const cases = JSON.parse(els.casesJson.value);
   return {
-    suite_name: "Custom Upgrade Check",
+    suite_name: "Upgrade Check",
     mode: "vertex_gemini",
     project: els.projectInput.value.trim() || null,
     location: "global",
@@ -440,13 +497,14 @@ function buildInspectPayload() {
     candidate: {
       label: "Candidate",
       model: els.candidateModel.value.trim(),
-      system_instruction: els.candidatePrompt.value,
+      system_instruction: getEffectiveCandidatePrompt(),
     },
     cases,
-    gate_config: { bootstrap_samples: 1000, seed: 42 },
+    gate_config: buildGateConfig(),
   };
 }
 
+// Diff & Results Rendering
 function formatDiffOutput(text) {
   if (!text) return "(empty)";
   try {
@@ -488,26 +546,21 @@ function renderDiffRows() {
     return;
   }
 
-  for (const d of filtered) {
+  for (const [idx, d] of filtered.entries()) {
     const tr = el("tr");
     tr.appendChild(el("th", "", d.case_id));
     tr.appendChild(el("td", "", d.group_id));
     tr.appendChild(el("td", "", `${fmtPct(d.baseline_pass_rate)} → ${fmtPct(d.candidate_pass_rate)}`));
 
+    const detailRowId = `diff-row-${idx}`;
     const outTd = el("td");
-    const details = el("details", "diff-details");
-    details.appendChild(el("summary", "", d.output_changed ? "Changed · View diff" : "Identical"));
-    const grid = el("div", "diff-grid");
-    const baseBox = el("div");
-    baseBox.appendChild(el("div", "diff-label", "Baseline"));
-    baseBox.appendChild(el("pre", "diff-pre", formatDiffOutput(d.baseline_output)));
-    const candBox = el("div");
-    candBox.appendChild(el("div", "diff-label", "Candidate"));
-    candBox.appendChild(el("pre", "diff-pre", formatDiffOutput(d.candidate_output)));
-    grid.appendChild(baseBox);
-    grid.appendChild(candBox);
-    details.appendChild(grid);
-    outTd.appendChild(details);
+    const toggleBtn = el("button", "diff-toggle");
+    toggleBtn.type = "button";
+    toggleBtn.setAttribute("aria-expanded", "false");
+    toggleBtn.setAttribute("aria-controls", detailRowId);
+    toggleBtn.appendChild(el("span", "diff-chevron", "▸"));
+    toggleBtn.appendChild(el("span", "", d.output_changed ? "Changed · View diff" : "Identical · View"));
+    outTd.appendChild(toggleBtn);
     tr.appendChild(outTd);
 
     const outcome = formatCaseOutcome(d);
@@ -516,6 +569,31 @@ function renderDiffRows() {
     tr.appendChild(dirTd);
     tr.appendChild(el("td", "", d.candidate_violations.length ? d.candidate_violations.join(", ") : "—"));
     els.diffsTbody.appendChild(tr);
+
+    const detailTr = el("tr", "diff-detail-row");
+    detailTr.id = detailRowId;
+    detailTr.hidden = true;
+    const detailTd = el("td", "diff-detail-cell");
+    detailTd.colSpan = 6;
+    const grid = el("div", "diff-grid");
+    const baseBox = el("div", "diff-pane");
+    baseBox.appendChild(el("div", "diff-label", "Baseline"));
+    baseBox.appendChild(el("pre", "diff-pre", formatDiffOutput(d.baseline_output)));
+    const candBox = el("div", "diff-pane");
+    candBox.appendChild(el("div", "diff-label", "Candidate"));
+    candBox.appendChild(el("pre", "diff-pre", formatDiffOutput(d.candidate_output)));
+    grid.appendChild(baseBox);
+    grid.appendChild(candBox);
+    detailTd.appendChild(grid);
+    detailTr.appendChild(detailTd);
+    els.diffsTbody.appendChild(detailTr);
+
+    toggleBtn.addEventListener("click", () => {
+      const nextOpen = detailTr.hidden;
+      detailTr.hidden = !nextOpen;
+      toggleBtn.setAttribute("aria-expanded", String(nextOpen));
+      tr.classList.toggle("is-expanded", nextOpen);
+    });
   }
 }
 
@@ -523,14 +601,6 @@ function renderUpgradeReport(report) {
   state.lastReport = report;
   const g = report.gate;
   const isShip = g.verdict === "SHIP";
-
-  els.emptyState.hidden = true;
-  els.resultsStage.hidden = false;
-  els.gateSummary.hidden = false;
-  els.overviewEmpty.hidden = true;
-  els.overviewContent.hidden = false;
-  els.breakagesEmpty.hidden = true;
-  els.breakagesContent.hidden = false;
 
   els.inspectModeBadge.textContent = "Live Vertex AI · Completed";
   els.inspectModeBadge.className = "mode-badge mode-badge-live";
@@ -541,28 +611,42 @@ function renderUpgradeReport(report) {
   els.verdictBadge.textContent = g.verdict;
   els.verdictBadge.className = `badge ${isShip ? "badge-ship" : "badge-hold"}`;
   els.verdictBanner.className = `verdict-banner ${isShip ? "verdict-ship" : "verdict-hold"}`;
-  els.recBanner.textContent = report.recommendation;
+  els.recBanner.textContent = isShip
+    ? `Safe to upgrade to ${report.candidate_model}`
+    : `Hold upgrade to ${report.candidate_model} — keep ${report.baseline_model}`;
   els.verdictMeta.textContent =
     `${report.baseline_model} → ${report.candidate_model} · ${g.case_count} ${g.case_count === 1 ? "case" : "cases"} · Ran at ${fmtNowTime()}`;
-  els.btnExport.disabled = false;
-  updateCommandButtons();
 
   // Card 1: Pass Rate
   els.kpiPass.textContent = `${fmtPct(g.baseline_pass_rate)} → ${fmtPct(g.candidate_pass_rate)}`;
   els.kpiPassDelta.textContent = fmtSignedPct(g.delta_pass_rate);
   els.kpiPassDelta.className = `delta-pill ${g.delta_pass_rate > 0 ? "delta-pos" : g.delta_pass_rate < 0 ? "delta-neg" : "delta-flat"}`;
   els.kpiPassDelta.hidden = false;
-  els.kpiCi.textContent = `95% CI: [${fmtSignedPct(g.ci_low)}, ${fmtSignedPct(g.ci_high)}]`;
+  const improved = g.mcnemar_b_improved;
+  const regressed = g.mcnemar_c_regressed;
+  els.kpiPassSub.textContent =
+    improved === 0 && regressed === 0
+      ? "Matched baseline on every case"
+      : `${improved} improved · ${regressed} regressed`;
 
   // Card 2: Breakages
   const totalBreakages = g.schema_breakage_count + g.tool_call_breakage_count + g.candidate_receipt_vetoes;
   els.kpiBreakages.textContent = totalBreakages === 0 ? "0 — Clean" : `${totalBreakages} found`;
   els.kpiBreakagesSub.textContent = `${g.schema_breakage_count} schema · ${g.tool_call_breakage_count} tool · ${g.candidate_receipt_vetoes} receipt`;
-  els.kpiMcnemar.textContent = `Exact McNemar: ${g.mcnemar_b_improved}↑ / ${g.mcnemar_c_regressed}↓ (p=${g.mcnemar_p_value.toFixed(4)})`;
+  els.kpiMcnemar.textContent = `${improved} improved · ${regressed} regressed`;
 
   // Card 3: Output Stability
   els.kpiChanged.textContent = `${report.changed_output_count} / ${g.case_count} changed`;
-  els.kpiStability.textContent = `pass^k: ${fmtPct(g.baseline_pass_all_k)} → ${fmtPct(g.candidate_pass_all_k)}`;
+  const runsPerCase = Math.max(1, Number(els.repeatsInput.value) || 1);
+  if (runsPerCase <= 1) {
+    els.kpiStability.textContent =
+      report.changed_output_count === 0
+        ? "Identical outputs across models"
+        : "Output wording changed vs. baseline";
+  } else {
+    els.kpiStability.textContent =
+      `Consistent across all ${runsPerCase} runs: ${fmtPct(g.baseline_pass_all_k)} → ${fmtPct(g.candidate_pass_all_k)}`;
+  }
 
   // Card 4: Cost & Latency
   const costTxt =
@@ -594,6 +678,19 @@ function renderUpgradeReport(report) {
   els.countBreakages.textContent = String(contractCount);
   els.countBreakages.className = `tab-count ${contractCount > 0 ? "tab-count-alert" : ""}`;
   els.countBreakages.hidden = false;
+
+  els.countGate.textContent = String(g.reasons.length);
+  els.countGate.className = `tab-count ${!isShip ? "tab-count-alert" : ""}`;
+  els.countGate.hidden = false;
+
+  // Gate Details tab
+  els.gateReasonsList.replaceChildren();
+  for (const reason of g.reasons) {
+    els.gateReasonsList.appendChild(el("li", isShip ? "reason-item reason-pass" : "reason-item reason-fail", reason));
+  }
+  els.statCi.textContent = `[${fmtSignedPct(g.ci_low)}, ${fmtSignedPct(g.ci_high)}]`;
+  els.statMcnemar.textContent = `${improved} improved / ${regressed} regressed (p = ${g.mcnemar_p_value.toFixed(4)})`;
+  els.statPassk.textContent = `${fmtPct(g.baseline_pass_all_k)} → ${fmtPct(g.candidate_pass_all_k)} (${runsPerCase} ${runsPerCase === 1 ? "run" : "runs"}/case)`;
 
   renderDiffRows();
 
@@ -633,8 +730,12 @@ function renderUpgradeReport(report) {
       els.toolTbody.appendChild(tr);
     }
   }
+
+  updateConfigSummary();
+  showView("results");
 }
 
+// Progress & SSE Execution
 function renderStagePills(stages, activeIdx) {
   els.runningStages.replaceChildren();
   stages.forEach((label, idx) => {
@@ -642,6 +743,21 @@ function renderStagePills(stages, activeIdx) {
     const prefix = idx < activeIdx ? "✓ " : `${idx + 1}. `;
     els.runningStages.appendChild(el("li", cls, `${prefix}${label}`));
   });
+}
+
+function refreshProgressMetrics() {
+  const elapsedSec = Math.max(0, (performance.now() - state.runStartedAt) / 1000);
+  const elapsedTxt = `${elapsedSec.toFixed(1)}s`;
+  const { completed, total } = state.runProgress;
+  if (total > 0) {
+    const pct = Math.min(100, Math.round((completed / total) * 100));
+    els.progressPct.textContent = `${pct}% (${completed}/${total})`;
+    els.runningMetrics.textContent = `${pct}% · ${completed}/${total} calls · ${elapsedTxt}`;
+  } else {
+    els.progressPct.textContent = "Working…";
+    els.runningMetrics.textContent = elapsedTxt;
+  }
+  els.progressElapsed.textContent = elapsedTxt;
 }
 
 function updateProgressUI({ completed, total, detail, stages, activeStageIdx }) {
@@ -668,23 +784,7 @@ function updateProgressUI({ completed, total, detail, stages, activeStageIdx }) 
   refreshProgressMetrics();
 }
 
-function refreshProgressMetrics() {
-  const elapsedSec = Math.max(0, (performance.now() - state.runStartedAt) / 1000);
-  const elapsedTxt = `${elapsedSec.toFixed(1)}s`;
-  const { completed, total } = state.runProgress;
-  if (total > 0) {
-    const pct = Math.min(100, Math.round((completed / total) * 100));
-    els.progressPct.textContent = `${pct}% (${completed}/${total})`;
-    els.runningMetrics.textContent = `${pct}% · ${completed}/${total} calls · ${elapsedTxt}`;
-  } else {
-    els.progressPct.textContent = "Working…";
-    els.runningMetrics.textContent = elapsedTxt;
-  }
-  els.progressElapsed.textContent = elapsedTxt;
-}
-
-function startProgress({ title, subtitle, stages, initialDetail, total }) {
-  const hadResults = Boolean(state.lastReport);
+function startProgress({ title, subtitle, stages, initialDetail, total, inline }) {
   state.runStartedAt = performance.now();
   state.activeAbort = new AbortController();
 
@@ -692,15 +792,12 @@ function startProgress({ title, subtitle, stages, initialDetail, total }) {
   els.runningTitle.textContent = title;
   els.runningSubtitle.textContent = subtitle;
 
-  setBusy(true);
-  if (hadResults) {
+  updateConfigSummary();
+  if (inline) {
     els.progressStrip.hidden = false;
-    els.runningState.hidden = true;
   } else {
-    els.emptyState.hidden = true;
-    els.resultsStage.hidden = true;
     els.progressStrip.hidden = true;
-    els.runningState.hidden = false;
+    showView("running");
   }
 
   updateProgressUI({
@@ -716,32 +813,23 @@ function startProgress({ title, subtitle, stages, initialDetail, total }) {
   return state.activeAbort.signal;
 }
 
-function stopProgress() {
+function stopProgress({ completedSuccessfully }) {
   if (state.timerId) {
     clearInterval(state.timerId);
     state.timerId = null;
   }
   state.activeAbort = null;
   els.progressStrip.hidden = true;
-  els.runningState.hidden = true;
-  if (!state.lastReport) {
-    els.emptyState.hidden = false;
+  if (!completedSuccessfully && state.activeView === "running") {
+    showView("setup");
   }
-  setBusy(false);
+  updateConfigSummary();
 }
 
 function cancelActiveRun() {
   if (state.activeAbort) {
     state.activeAbort.abort();
   }
-}
-
-function setBusy(busy) {
-  const r = getReadiness();
-  els.btnInspect.disabled = busy || !r.canInspect;
-  els.btnEmptyRun.disabled = busy || !r.canInspect;
-  els.btnOverviewRun.disabled = busy || !r.canInspect;
-  els.btnBreakagesRun.disabled = busy || !r.canInspect;
 }
 
 async function readSseStream(res, onMessage) {
@@ -764,14 +852,15 @@ async function readSseStream(res, onMessage) {
   }
 }
 
-async function runInspectStream() {
+async function runInspectStream({ inline = false } = {}) {
   showError("");
   let payload;
   try {
     payload = buildInspectPayload();
   } catch (err) {
     showError(`Invalid suite JSON: ${err.message}`);
-    openDrawer("dtab-cases");
+    showView("setup");
+    els.casesJson.focus();
     return;
   }
 
@@ -784,11 +873,13 @@ async function runInspectStream() {
     stages,
     initialDetail: `Running baseline (${payload.baseline.model})…`,
     total: totalCalls,
+    inline,
   });
 
   els.verdictPill.textContent = "RUNNING";
   els.verdictPill.className = "badge badge-neutral";
 
+  let completedSuccessfully = false;
   try {
     const res = await fetch("/api/inspect/stream", {
       method: "POST",
@@ -813,6 +904,7 @@ async function runInspectStream() {
           activeStageIdx: stageIdx,
         });
       } else if (msg.type === "complete") {
+        completedSuccessfully = true;
         state.lastRunSignature = runSignature;
         renderUpgradeReport(msg.report);
         mainTabs.activate(document.getElementById("tab-overview"));
@@ -829,30 +921,44 @@ async function runInspectStream() {
     if (!state.lastReport) {
       els.verdictPill.textContent = "READY";
       els.verdictPill.className = "badge badge-neutral";
+    } else {
+      const isShip = state.lastReport.gate.verdict === "SHIP";
+      els.verdictPill.textContent = state.lastReport.gate.verdict;
+      els.verdictPill.className = `badge ${isShip ? "badge-ship" : "badge-hold"}`;
     }
   } finally {
-    stopProgress();
+    stopProgress({ completedSuccessfully });
   }
 }
 
-async function exportHtmlReport() {
-  if (!state.lastReport) return;
-  const res = await fetch("/api/report/html", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ report: state.lastReport }),
-  });
-  if (!res.ok) {
-    showError(`Export failed: HTTP ${res.status}`);
-    return;
+// Starter Examples & Clear
+function applyExample({ regression }) {
+  showError("");
+  els.baselinePrompt.value = EXAMPLE_PROMPT_CLEAN;
+  if (regression) {
+    els.samePromptToggle.checked = false;
+    els.candidatePrompt.value = EXAMPLE_PROMPT_REGRESSION;
+  } else {
+    els.samePromptToggle.checked = true;
+    els.candidatePrompt.value = "";
   }
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "model-change-check-report.html";
-  a.click();
-  URL.revokeObjectURL(url);
+  els.casesJson.value = JSON.stringify(EXAMPLE_CASES, null, 2);
+  resetGateDefaults();
+  updateConfigSummary();
+}
+
+function clearSetup() {
+  showError("");
+  els.baselineModel.value = "";
+  els.candidateModel.value = "";
+  els.samePromptToggle.checked = true;
+  els.baselinePrompt.value = "";
+  els.candidatePrompt.value = "";
+  els.casesJson.value = "";
+  els.repeatsInput.value = "1";
+  els.projectInput.value = state.defaultProject || "";
+  resetGateDefaults();
+  updateConfigSummary();
 }
 
 // Filter pills
@@ -866,57 +972,78 @@ filterBtns.forEach((btn) => {
 });
 
 // Event listeners
-els.configSummaryBtn.addEventListener("click", () => openDrawer("dtab-models"));
-els.btnOpenDrawer.addEventListener("click", () => openDrawer("dtab-models"));
-els.btnCloseDrawer.addEventListener("click", () => closeDrawer());
-els.btnDrawerDone.addEventListener("click", () => closeDrawer());
+els.btnViewSetup.addEventListener("click", () => showView("setup"));
+els.btnViewResults.addEventListener("click", () => {
+  if (state.lastReport) showView("results");
+});
+els.btnEditSetup.addEventListener("click", () => showView("setup"));
+els.configSummaryBtn.addEventListener("click", () => showView("setup"));
+els.btnBackToResults.addEventListener("click", () => {
+  if (state.lastReport) showView("results");
+});
 
-els.btnInspect.addEventListener("click", runInspectStream);
-els.btnStartConfigure.addEventListener("click", () => openDrawer("dtab-models"));
-els.btnClearSetup.addEventListener("click", resetToBlank);
-els.btnSamplePass.addEventListener("click", () => {
-  els.baselinePrompt.value = SAMPLE_PROMPT_PASS;
-  els.candidatePrompt.value = SAMPLE_PROMPT_PASS;
+els.btnExampleShip.addEventListener("click", () => applyExample({ regression: false }));
+els.btnExampleHold.addEventListener("click", () => applyExample({ regression: true }));
+els.btnClearSetup.addEventListener("click", clearSetup);
+
+els.samePromptToggle.addEventListener("change", () => {
+  if (!els.samePromptToggle.checked && !els.candidatePrompt.value.trim()) {
+    els.candidatePrompt.value = els.baselinePrompt.value;
+  }
   updateConfigSummary();
 });
-els.btnSampleHold.addEventListener("click", () => {
-  els.baselinePrompt.value = SAMPLE_PROMPT_PASS;
-  els.candidatePrompt.value = SAMPLE_PROMPT_HOLD_CANDIDATE;
+els.btnCustomizeCandPrompt.addEventListener("click", () => {
+  els.samePromptToggle.checked = false;
+  if (!els.candidatePrompt.value.trim()) {
+    els.candidatePrompt.value = els.baselinePrompt.value;
+  }
+  updateConfigSummary();
+  els.candidatePrompt.focus();
+});
+
+els.btnResetGate.addEventListener("click", () => {
+  resetGateDefaults();
   updateConfigSummary();
 });
-els.btnInsertSampleCase.addEventListener("click", () => {
-  els.casesJson.value = JSON.stringify(SAMPLE_CASE_TEMPLATE, null, 2);
-  updateConfigSummary();
-});
-els.btnEmptyRun.addEventListener("click", runInspectStream);
-els.btnOverviewRun.addEventListener("click", runInspectStream);
-els.btnBreakagesRun.addEventListener("click", runInspectStream);
-els.btnEmptyConfig.addEventListener("click", () => openDrawer("dtab-prompts"));
+
+els.btnRunInspect.addEventListener("click", () => runInspectStream({ inline: false }));
+els.btnRerunInspect.addEventListener("click", () => runInspectStream({ inline: true }));
 els.btnCancelRun.addEventListener("click", cancelActiveRun);
 els.btnRunningCancel.addEventListener("click", cancelActiveRun);
-els.btnExport.addEventListener("click", exportHtmlReport);
 
 [
   els.baselineModel,
   els.candidateModel,
   els.repeatsInput,
-].forEach((sel) => sel.addEventListener("change", updateConfigSummary));
-
-[
   els.projectInput,
   els.baselinePrompt,
   els.candidatePrompt,
   els.casesJson,
-].forEach((input) => input.addEventListener("input", updateConfigSummary));
+  els.gateMaxViolations,
+  els.gateDeltaMode,
+  els.gateDeltaAmount,
+  els.gateCiMargin,
+  els.gateMaxCostPct,
+  els.gateMaxLatencyPct,
+  els.gateMaxP95,
+].forEach((field) => {
+  field.addEventListener("input", updateConfigSummary);
+  field.addEventListener("change", updateConfigSummary);
+});
 
 async function init() {
   const res = await fetch("/api/config");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   state.defaultProject = (data.default_project || "").trim();
-  resetToBlank();
+  els.projectInput.value = state.defaultProject;
+  resetGateDefaults();
+  updateConfigSummary();
+  showView("setup");
 }
 
 init().catch((err) => {
   showError(`Failed to load configuration: ${err.message}`);
+  updateConfigSummary();
+  showView("setup");
 });

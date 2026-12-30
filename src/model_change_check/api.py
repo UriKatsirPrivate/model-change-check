@@ -12,19 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
 from model_change_check.inspector import run_upgrade_check
-from model_change_check.report import render_upgrade_html
 from model_change_check.schemas import InspectRequest, UpgradeReport
 
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
-
-
-class ReportExportRequest(BaseModel):
-    report: UpgradeReport
 
 
 @functools.lru_cache(maxsize=1)
@@ -74,6 +68,8 @@ def create_app() -> FastAPI:
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
         )
+        if "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.get("/health")
@@ -132,20 +128,6 @@ def create_app() -> FastAPI:
             _event_gen(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-
-    @app.post("/api/report/html")
-    def export_html_report(
-        payload: ReportExportRequest,
-        _: None = Depends(verify_api_key),
-    ) -> HTMLResponse:
-        doc = render_upgrade_html(payload.report)
-        return HTMLResponse(
-            content=doc,
-            headers={
-                "Content-Disposition": 'attachment; filename="model-change-check-report.html"',
-                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline';",
-            },
         )
 
     if STATIC_DIR.is_dir():

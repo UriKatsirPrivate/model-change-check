@@ -11,8 +11,8 @@
 - **Backend & CLI (`src/model_change_check/`):**
   - `schemas.py` — Pydantic v2 contracts for `InspectRequest`, `UpgradeReport`, `OutputChangeDiff`.
   - `inspector.py` — Runs baseline vs. candidate via `evallab.run_suite`, gates via `evallab.gate`, computes changed-output diffs + cost/latency deltas, executes live on Vertex AI via `evallab.GeminiTargetExecutor`.
-  - `report.py` — XSS-safe self-contained HTML & Markdown release report generator.
-  - `api.py` — FastAPI app serving REST (`/api/config`, `/api/inspect`, `/api/report/html`), SSE streaming (`/api/inspect/stream`), security headers, optional `MCC_API_KEY` auth, and single-port static workbench UI (`static/`).
+  - `report.py` — Markdown release summary generator for the CLI.
+  - `api.py` — FastAPI app serving REST (`/api/config`, `/api/inspect`), SSE streaming (`/api/inspect/stream`), security headers, optional `MCC_API_KEY` auth, and single-port static workbench UI (`static/`).
   - `cli.py` — `mcc inspect`, `mcc serve` (CI exit codes `0` SHIP / `1` HOLD / `2` error).
 - **Frontend (`static/`):** Accessible 2-tab workbench (Overview & Diffs, Breakages) with slide-over setup drawer, SSE progress bar, light/dark `color-scheme`, responsive tables, zero `innerHTML`, reduced-motion safe.
 - **Deployment:** `Dockerfile`, `deploy.sh` (Cloud Run with 300s SSE timeout), `run.sh`.
