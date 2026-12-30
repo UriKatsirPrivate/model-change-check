@@ -1,11 +1,9 @@
 // Model-Change Check workbench client (zero innerHTML — DOM constructed safely via textContent)
 
 const state = {
-  presets: {},
   defaultProject: "",
-  activePresetKey: null,
   lastReport: null,
-  lastAblation: null,
+  lastRunSignature: null,
   activeFilter: "all",
   activeAbort: null,
   timerId: null,
@@ -14,7 +12,6 @@ const state = {
 };
 
 const els = {
-  presetSelect: document.getElementById("preset-select"),
   configSummaryBtn: document.getElementById("config-summary-btn"),
   summaryModels: document.getElementById("summary-models"),
   summaryMeta: document.getElementById("summary-meta"),
@@ -22,11 +19,9 @@ const els = {
   btnCloseDrawer: document.getElementById("btn-close-drawer"),
   btnDrawerDone: document.getElementById("btn-drawer-done"),
   drawer: document.getElementById("setup-drawer"),
-  modeSelect: document.getElementById("mode-select"),
   baselineModel: document.getElementById("baseline-model"),
   candidateModel: document.getElementById("candidate-model"),
   repeatsInput: document.getElementById("repeats-input"),
-  projectField: document.getElementById("project-field"),
   projectInput: document.getElementById("project-input"),
   baselinePrompt: document.getElementById("baseline-prompt"),
   candidatePrompt: document.getElementById("candidate-prompt"),
@@ -36,17 +31,14 @@ const els = {
   casesStatus: document.getElementById("cases-status"),
   btnInspect: document.getElementById("btn-run-inspect"),
   btnStartConfigure: document.getElementById("btn-start-configure"),
-  btnLoadDemo: document.getElementById("btn-load-demo"),
   btnClearSetup: document.getElementById("btn-clear-setup"),
-  btnInsertSamplePrompts: document.getElementById("btn-insert-sample-prompts"),
+  btnSamplePass: document.getElementById("btn-sample-pass"),
+  btnSampleHold: document.getElementById("btn-sample-hold"),
   btnInsertSampleCase: document.getElementById("btn-insert-sample-case"),
   btnEmptyRun: document.getElementById("btn-empty-run"),
   btnEmptyConfig: document.getElementById("btn-empty-config"),
-  btnEmptyAblate: document.getElementById("btn-empty-ablate"),
   btnOverviewRun: document.getElementById("btn-overview-run"),
   btnBreakagesRun: document.getElementById("btn-breakages-run"),
-  btnAblate: document.getElementById("btn-run-ablate"),
-  btnRerunAblate: document.getElementById("btn-rerun-ablate"),
   btnExport: document.getElementById("btn-export-html"),
   progressStrip: document.getElementById("progress-strip"),
   progressTitle: document.getElementById("progress-title"),
@@ -94,19 +86,9 @@ const els = {
   kpiLatency: document.getElementById("kpi-latency"),
   countDiffs: document.getElementById("count-diffs"),
   countBreakages: document.getElementById("count-breakages"),
-  countAblation: document.getElementById("count-ablation"),
   diffsTbody: document.getElementById("diffs-tbody"),
   schemaTbody: document.getElementById("schema-tbody"),
   toolTbody: document.getElementById("tool-tbody"),
-  ablationStatusBanner: document.getElementById("ablation-status-banner"),
-  ablationModeBadge: document.getElementById("ablation-mode-badge"),
-  ablationTimestamp: document.getElementById("ablation-timestamp"),
-  ablationSummaryRow: document.getElementById("ablation-summary-row"),
-  ablationSummary: document.getElementById("ablation-summary"),
-  ablationEmpty: document.getElementById("ablation-empty"),
-  ablationTableWrap: document.getElementById("ablation-table-wrap"),
-  ablationTheadRow: document.getElementById("ablation-thead-row"),
-  ablationTbody: document.getElementById("ablation-tbody"),
 };
 
 function el(tag, className, text) {
@@ -201,7 +183,6 @@ const mainTabs = setupTabs(
   [
     document.getElementById("panel-overview"),
     document.getElementById("panel-breakages"),
-    document.getElementById("panel-ablation"),
   ],
   true
 );
@@ -299,11 +280,18 @@ function countPromptMeta(text) {
   return `${lines.length} line${lines.length === 1 ? "" : "s"} · ~${tokens} tok`;
 }
 
-const SAMPLE_PROMPT_TEMPLATE = [
+const SAMPLE_PROMPT_PASS = [
   "You are a concise production incident triage assistant.",
   "Always be polite and professional in your tone.",
   "Summarize the incident clearly based only on the provided details.",
   "Return a single valid JSON object with keys: service, root_cause, recommended_action.",
+  "Do not wrap the JSON in markdown fences or add extra commentary.",
+].join("\n");
+
+const SAMPLE_PROMPT_HOLD_CANDIDATE = [
+  "You are a concise production incident triage assistant.",
+  "Summarize the incident clearly based only on the provided details.",
+  "Return a single valid JSON object with keys: service, summary, next_steps.",
   "Do not wrap the JSON in markdown fences or add extra commentary.",
 ].join("\n");
 
@@ -342,22 +330,38 @@ function parseCasesCount() {
 }
 
 function getReadiness() {
-  const isLive = els.modeSelect.value === "vertex_gemini";
   const base = els.baselineModel.value.trim();
   const cand = els.candidateModel.value.trim();
   const project = els.projectInput.value.trim();
-  const candPrompt = els.candidatePrompt.value.trim();
   const caseCount = parseCasesCount();
   const hasCases = typeof caseCount === "number" && caseCount > 0;
-  const hasProject = !isLive || Boolean(project);
+  const hasProject = Boolean(project);
   const canInspect = Boolean(base && cand && hasCases && hasProject);
-  const canAblate = Boolean(cand && candPrompt && hasCases && hasProject);
-  return { base, cand, project, candPrompt, caseCount, hasCases, hasProject, canInspect, canAblate };
+  return { base, cand, project, caseCount, hasCases, hasProject, canInspect };
+}
+
+function getConfigSignature() {
+  return JSON.stringify({
+    base: els.baselineModel.value.trim(),
+    cand: els.candidateModel.value.trim(),
+    repeats: els.repeatsInput.value,
+    project: els.projectInput.value.trim(),
+    basePrompt: els.baselinePrompt.value,
+    candPrompt: els.candidatePrompt.value,
+    cases: els.casesJson.value.trim(),
+  });
+}
+
+function updateCommandButtons() {
+  const isSettled = Boolean(state.lastReport && state.lastRunSignature === getConfigSignature());
+  els.btnOpenDrawer.className = isSettled ? "btn btn-primary" : "btn btn-secondary";
+  els.btnInspect.className = isSettled ? "btn btn-secondary" : "btn btn-primary";
+  els.btnInspect.textContent = isSettled ? "Re-run" : "Run Upgrade Check";
 }
 
 function resetResults() {
   state.lastReport = null;
-  state.lastAblation = null;
+  state.lastRunSignature = null;
   state.activeFilter = "all";
   els.resultsStage.hidden = true;
   els.gateSummary.hidden = true;
@@ -366,44 +370,17 @@ function resetResults() {
   els.overviewContent.hidden = true;
   els.breakagesEmpty.hidden = false;
   els.breakagesContent.hidden = true;
-  els.ablationEmpty.hidden = false;
-  els.ablationStatusBanner.hidden = true;
-  els.ablationSummaryRow.hidden = true;
-  els.ablationTableWrap.hidden = true;
   els.countDiffs.hidden = true;
   els.countBreakages.hidden = true;
-  els.countAblation.hidden = true;
   els.verdictPill.textContent = "READY";
   els.verdictPill.className = "badge badge-neutral";
   els.btnExport.disabled = true;
-  els.btnInspect.textContent = "Run Upgrade Check";
+  updateCommandButtons();
   showError("");
-}
-
-function setModelSelectValue(selectEl, modelId) {
-  for (const prev of Array.from(selectEl.querySelectorAll('option[data-preset-model="true"]'))) {
-    prev.remove();
-  }
-  const value = (modelId || "").trim();
-  if (!value) {
-    selectEl.value = "";
-    return;
-  }
-  const exists = Array.from(selectEl.options).some((opt) => opt.value === value);
-  if (!exists) {
-    const opt = el("option", "", `${value} (preset)`);
-    opt.value = value;
-    opt.dataset.presetModel = "true";
-    selectEl.appendChild(opt);
-  }
-  selectEl.value = value;
 }
 
 function updateConfigSummary() {
   const r = getReadiness();
-  const isLive = els.modeSelect.value === "vertex_gemini";
-  const chipMode = isLive ? "Vertex AI" : "Mock Demo";
-  const fullMode = isLive ? "Live Vertex AI" : "Simulated demo (Mock)";
   const repeats = Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 1));
   const casesLabel =
     r.caseCount === null
@@ -411,44 +388,33 @@ function updateConfigSummary() {
       : `${r.caseCount} case${r.caseCount === 1 ? "" : "s"}`;
   const runsLabel = repeats === 1 ? "1 run" : `${repeats} runs`;
 
-  if (r.canInspect || r.canAblate) {
-    const modelsText = r.base ? `${r.base} → ${r.cand}` : `${r.cand} (ablation only)`;
+  if (r.canInspect) {
+    const modelsText = `${r.base} → ${r.cand}`;
     els.summaryModels.textContent = modelsText;
-    els.summaryMeta.textContent = `${chipMode} · ${runsLabel} · ${casesLabel}`;
+    els.summaryMeta.textContent = `Vertex AI · ${runsLabel} · ${casesLabel}`;
     els.emptyModels.textContent = modelsText;
     els.emptyDetails.textContent = `${casesLabel} · ${runsLabel} each`;
-    els.emptyModeTag.textContent = fullMode;
-    els.emptyModeTag.className = `mode-badge ${isLive ? "mode-badge-live" : "mode-badge-demo"}`;
+    els.emptyModeTag.textContent = "Live Vertex AI";
+    els.emptyModeTag.className = "mode-badge mode-badge-live";
     els.blankSetupView.hidden = true;
     els.readySetupView.hidden = false;
   } else {
     els.summaryModels.textContent = r.base || r.cand ? `${r.base || "?"} → ${r.cand || "?"}` : "Not configured";
-    els.summaryMeta.textContent = chipMode;
+    els.summaryMeta.textContent = "Live Vertex AI";
     els.blankSetupView.hidden = false;
     els.readySetupView.hidden = true;
   }
 
   els.btnInspect.disabled = !r.canInspect;
   els.btnEmptyRun.disabled = !r.canInspect;
-  els.btnEmptyAblate.disabled = !r.canAblate;
-  els.btnEmptyAblate.title = r.canAblate
-    ? ""
-    : isLive
-      ? "Add candidate model, GCP Project ID, candidate system prompt, and ≥1 test case"
-      : "Add candidate model, candidate system prompt, and ≥1 test case";
-
-  els.projectField.hidden = !isLive;
-  els.projectInput.required = isLive;
   els.baselinePromptMeta.textContent = countPromptMeta(els.baselinePrompt.value);
   els.candidatePromptMeta.textContent = countPromptMeta(els.candidatePrompt.value);
+  updateCommandButtons();
 }
 
 function resetToBlank() {
-  state.activePresetKey = null;
-  els.presetSelect.value = "";
-  els.modeSelect.value = "vertex_gemini";
-  setModelSelectValue(els.baselineModel, "");
-  setModelSelectValue(els.candidateModel, "");
+  els.baselineModel.value = "";
+  els.candidateModel.value = "";
   els.repeatsInput.value = "1";
   els.projectInput.value = state.defaultProject || "";
   els.baselinePrompt.value = "";
@@ -458,51 +424,48 @@ function resetToBlank() {
   updateConfigSummary();
 }
 
-function applyPreset(key) {
-  if (!key) {
-    resetToBlank();
-    return;
-  }
-  const preset = state.presets[key];
-  if (!preset) return;
-  resetResults();
-  state.activePresetKey = key;
-  els.presetSelect.value = key;
-  els.modeSelect.value = preset.mode || "vertex_gemini";
-  setModelSelectValue(els.baselineModel, preset.baseline.model);
-  setModelSelectValue(els.candidateModel, preset.candidate.model);
-  els.repeatsInput.value = String(preset.repeats || 1);
-  if (els.modeSelect.value === "vertex_gemini" && !els.projectInput.value.trim() && state.defaultProject) {
-    els.projectInput.value = state.defaultProject;
-  }
-  els.baselinePrompt.value = preset.baseline.system_instruction || "";
-  els.candidatePrompt.value = preset.candidate.system_instruction || "";
-  els.casesJson.value = JSON.stringify(preset.cases, null, 2);
-  updateConfigSummary();
-}
-
 function buildInspectPayload() {
-  const basePreset = state.presets[state.activePresetKey] || {};
   const cases = JSON.parse(els.casesJson.value);
   return {
-    suite_name: basePreset.suite_name || "Custom Upgrade Check",
-    mode: els.modeSelect.value,
+    suite_name: "Custom Upgrade Check",
+    mode: "vertex_gemini",
     project: els.projectInput.value.trim() || null,
     location: "global",
-    repeats: Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 2)),
+    repeats: Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 1)),
     baseline: {
-      ...(basePreset.baseline || { label: "Baseline" }),
+      label: "Baseline",
       model: els.baselineModel.value.trim(),
       system_instruction: els.baselinePrompt.value,
     },
     candidate: {
-      ...(basePreset.candidate || { label: "Candidate" }),
+      label: "Candidate",
       model: els.candidateModel.value.trim(),
       system_instruction: els.candidatePrompt.value,
     },
     cases,
-    gate_config: basePreset.gate_config || { bootstrap_samples: 1000, seed: 42 },
+    gate_config: { bootstrap_samples: 1000, seed: 42 },
   };
+}
+
+function formatDiffOutput(text) {
+  if (!text) return "(empty)";
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object") {
+      return JSON.stringify(parsed, null, 2);
+    }
+  } catch {
+    // Keep raw text for non-JSON or broken-JSON outputs.
+  }
+  return text;
+}
+
+function formatCaseOutcome(d) {
+  if (d.direction === "improved") return { label: "Improved", cls: "pill-improved" };
+  if (d.direction === "regressed") return { label: "Regressed", cls: "pill-regressed" };
+  if (d.candidate_pass_rate >= 1) return { label: "Passed", cls: "pill-passed" };
+  if (d.candidate_pass_rate <= 0) return { label: "Still failing", cls: "pill-failing" };
+  return { label: "Same pass rate", cls: "pill-unchanged" };
 }
 
 function renderDiffRows() {
@@ -533,22 +496,23 @@ function renderDiffRows() {
 
     const outTd = el("td");
     const details = el("details", "diff-details");
-    details.appendChild(el("summary", "", d.output_changed ? "View diff" : "Unchanged"));
+    details.appendChild(el("summary", "", d.output_changed ? "Changed · View diff" : "Identical"));
     const grid = el("div", "diff-grid");
     const baseBox = el("div");
     baseBox.appendChild(el("div", "diff-label", "Baseline"));
-    baseBox.appendChild(el("pre", "diff-pre", d.baseline_output || "(empty)"));
+    baseBox.appendChild(el("pre", "diff-pre", formatDiffOutput(d.baseline_output)));
     const candBox = el("div");
     candBox.appendChild(el("div", "diff-label", "Candidate"));
-    candBox.appendChild(el("pre", "diff-pre", d.candidate_output || "(empty)"));
+    candBox.appendChild(el("pre", "diff-pre", formatDiffOutput(d.candidate_output)));
     grid.appendChild(baseBox);
     grid.appendChild(candBox);
     details.appendChild(grid);
     outTd.appendChild(details);
     tr.appendChild(outTd);
 
+    const outcome = formatCaseOutcome(d);
     const dirTd = el("td");
-    dirTd.appendChild(el("span", `pill pill-${d.direction}`, d.direction));
+    dirTd.appendChild(el("span", `pill ${outcome.cls}`, outcome.label));
     tr.appendChild(dirTd);
     tr.appendChild(el("td", "", d.candidate_violations.length ? d.candidate_violations.join(", ") : "—"));
     els.diffsTbody.appendChild(tr);
@@ -568,9 +532,8 @@ function renderUpgradeReport(report) {
   els.breakagesEmpty.hidden = true;
   els.breakagesContent.hidden = false;
 
-  const isLive = report.mode === "vertex_gemini";
-  els.inspectModeBadge.textContent = isLive ? "Live Vertex AI · Completed" : "Simulated demo · Completed";
-  els.inspectModeBadge.className = `mode-badge ${isLive ? "mode-badge-live" : "mode-badge-demo"}`;
+  els.inspectModeBadge.textContent = "Live Vertex AI · Completed";
+  els.inspectModeBadge.className = "mode-badge mode-badge-live";
   els.inspectModeBadge.hidden = false;
 
   els.verdictPill.textContent = g.verdict;
@@ -582,7 +545,7 @@ function renderUpgradeReport(report) {
   els.verdictMeta.textContent =
     `${report.baseline_model} → ${report.candidate_model} · ${g.case_count} ${g.case_count === 1 ? "case" : "cases"} · Ran at ${fmtNowTime()}`;
   els.btnExport.disabled = false;
-  els.btnInspect.textContent = "Re-run Upgrade Check";
+  updateCommandButtons();
 
   // Card 1: Pass Rate
   els.kpiPass.textContent = `${fmtPct(g.baseline_pass_rate)} → ${fmtPct(g.candidate_pass_rate)}`;
@@ -672,57 +635,6 @@ function renderUpgradeReport(report) {
   }
 }
 
-function renderAblationReport(ab, mode, elapsedMs) {
-  state.lastAblation = ab;
-  els.emptyState.hidden = true;
-  els.resultsStage.hidden = false;
-  els.ablationEmpty.hidden = true;
-  els.ablationStatusBanner.hidden = false;
-  els.ablationSummaryRow.hidden = false;
-  els.ablationTableWrap.hidden = false;
-
-  const isLive = mode === "vertex_gemini";
-  els.ablationModeBadge.textContent = isLive ? "Live Vertex AI · Completed" : "Simulated demo · Completed";
-  els.ablationModeBadge.className = `mode-badge ${isLive ? "mode-badge-live" : "mode-badge-demo"}`;
-  const durTxt = elapsedMs < 1000 ? `${Math.max(1, Math.round(elapsedMs))} ms` : `${(elapsedMs / 1000).toFixed(1)}s`;
-  els.ablationTimestamp.textContent = `Ran on ${ab.model} at ${fmtNowTime()} (${durTxt} · ${ab.total_calls_executed} calls)`;
-
-  if (!state.lastReport) {
-    els.verdictPill.textContent = "ABLATED";
-    els.verdictPill.className = "badge badge-info";
-  }
-
-  els.countAblation.textContent = `${ab.dead_token_clauses} dead`;
-  els.countAblation.hidden = false;
-
-  els.ablationSummary.textContent =
-    `Full prompt pass rate: ${fmtPct(ab.full_prompt_pass_rate)} · ` +
-    `Dead-token clauses: ${ab.dead_token_clauses}/${ab.evaluated_clauses} (~${ab.dead_token_estimate} tok)`;
-
-  els.ablationTheadRow.replaceChildren();
-  for (const h of ["Clause", "Impact", "Δ Pass", "~Tok", "Instruction Text", ...ab.case_ids]) {
-    els.ablationTheadRow.appendChild(el("th", "", h));
-  }
-
-  els.ablationTbody.replaceChildren();
-  for (const cl of ab.clauses) {
-    const tr = el("tr");
-    tr.appendChild(el("th", "", cl.clause_id));
-    const badgeTd = el("td");
-    badgeTd.appendChild(el("span", `pill pill-${cl.classification}`, cl.classification));
-    tr.appendChild(badgeTd);
-    tr.appendChild(el("td", "", fmtSignedPct(cl.delta_vs_full)));
-    tr.appendChild(el("td", "", String(cl.token_estimate)));
-    tr.appendChild(el("td", "", cl.clause_text));
-    for (const cid of ab.case_ids) {
-      const delta = cl.case_deltas[cid] ?? 0;
-      const cls = delta < 0 ? "heat-cell heat-drop" : delta > 0 ? "heat-cell heat-gain" : "heat-cell";
-      tr.appendChild(el("td", cls, delta === 0 ? "0" : fmtSignedPct(delta)));
-    }
-    els.ablationTbody.appendChild(tr);
-  }
-}
-
 function renderStagePills(stages, activeIdx) {
   els.runningStages.replaceChildren();
   stages.forEach((label, idx) => {
@@ -772,7 +684,7 @@ function refreshProgressMetrics() {
 }
 
 function startProgress({ title, subtitle, stages, initialDetail, total }) {
-  const hadResults = Boolean(state.lastReport || state.lastAblation);
+  const hadResults = Boolean(state.lastReport);
   state.runStartedAt = performance.now();
   state.activeAbort = new AbortController();
 
@@ -812,7 +724,7 @@ function stopProgress() {
   state.activeAbort = null;
   els.progressStrip.hidden = true;
   els.runningState.hidden = true;
-  if (!state.lastReport && !state.lastAblation) {
+  if (!state.lastReport) {
     els.emptyState.hidden = false;
   }
   setBusy(false);
@@ -830,9 +742,6 @@ function setBusy(busy) {
   els.btnEmptyRun.disabled = busy || !r.canInspect;
   els.btnOverviewRun.disabled = busy || !r.canInspect;
   els.btnBreakagesRun.disabled = busy || !r.canInspect;
-  els.btnAblate.disabled = busy || !r.canAblate;
-  els.btnRerunAblate.disabled = busy || !r.canAblate;
-  els.btnEmptyAblate.disabled = busy || !r.canAblate;
 }
 
 async function readSseStream(res, onMessage) {
@@ -866,12 +775,12 @@ async function runInspectStream() {
     return;
   }
 
+  const runSignature = getConfigSignature();
   const totalCalls = payload.cases.length * payload.repeats * 2;
   const stages = ["Baseline", "Candidate", "Release Gate"];
-  const modeTxt = payload.mode === "vertex_gemini" ? "Live Vertex AI" : "Simulated demo";
   const signal = startProgress({
     title: "Running Upgrade Check",
-    subtitle: `${payload.baseline.model} → ${payload.candidate.model} · ${payload.cases.length} cases · ${modeTxt}`,
+    subtitle: `${payload.baseline.model} → ${payload.candidate.model} · ${payload.cases.length} cases · Live Vertex AI`,
     stages,
     initialDetail: `Running baseline (${payload.baseline.model})…`,
     total: totalCalls,
@@ -904,6 +813,7 @@ async function runInspectStream() {
           activeStageIdx: stageIdx,
         });
       } else if (msg.type === "complete") {
+        state.lastRunSignature = runSignature;
         renderUpgradeReport(msg.report);
         mainTabs.activate(document.getElementById("tab-overview"));
       } else if (msg.type === "error") {
@@ -917,97 +827,8 @@ async function runInspectStream() {
       showError(`Inspection failed: ${err.message}`);
     }
     if (!state.lastReport) {
-      els.verdictPill.textContent = state.lastAblation ? "ABLATED" : "READY";
-      els.verdictPill.className = state.lastAblation ? "badge badge-info" : "badge badge-neutral";
-    }
-  } finally {
-    stopProgress();
-  }
-}
-
-async function runAblation() {
-  showError("");
-  let inspectPayload;
-  try {
-    inspectPayload = buildInspectPayload();
-  } catch (err) {
-    showError(`Invalid suite JSON: ${err.message}`);
-    openDrawer("dtab-cases");
-    return;
-  }
-
-  const stages = ["Full Prompt", "Leave-One-Out Clauses", "Heatmap"];
-  const modeTxt = inspectPayload.mode === "vertex_gemini" ? "Live Vertex AI" : "Simulated demo";
-  const startedAt = performance.now();
-  const signal = startProgress({
-    title: "Running Prompt Ablation",
-    subtitle: `${inspectPayload.candidate.model} · ${inspectPayload.cases.length} cases · ${modeTxt}`,
-    stages,
-    initialDetail: "Evaluating full candidate system prompt…",
-    total: 0,
-  });
-
-  if (!state.lastReport) {
-    els.verdictPill.textContent = "RUNNING";
-    els.verdictPill.className = "badge badge-neutral";
-  }
-
-  try {
-    const res = await fetch("/api/ablate/stream", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        suite_name: inspectPayload.suite_name,
-        mode: inspectPayload.mode,
-        project: inspectPayload.project,
-        location: inspectPayload.location,
-        target: inspectPayload.candidate,
-        cases: inspectPayload.cases,
-        max_calls: 120,
-      }),
-      signal,
-    });
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
-      throw new Error(errBody.detail || `HTTP ${res.status}`);
-    }
-    await readSseStream(res, (msg) => {
-      if (msg.type === "progress") {
-        let detail;
-        let stageIdx = 0;
-        if (msg.stage === "full_prompt") {
-          detail = msg.case_id
-            ? `Full prompt · ${msg.case_id}`
-            : "Evaluating full candidate system prompt…";
-          stageIdx = 0;
-        } else {
-          const suffix = msg.case_id ? ` · ${msg.case_id}` : "";
-          detail = `Testing without ${msg.clause_id} (${msg.clause_index}/${msg.total_clauses}): "${msg.clause_text}"${suffix}`;
-          stageIdx = msg.completed >= msg.total ? 2 : 1;
-        }
-        updateProgressUI({
-          completed: msg.completed,
-          total: msg.total,
-          detail,
-          stages,
-          activeStageIdx: stageIdx,
-        });
-      } else if (msg.type === "complete") {
-        renderAblationReport(msg.report, inspectPayload.mode, performance.now() - startedAt);
-        mainTabs.activate(document.getElementById("tab-ablation"));
-      } else if (msg.type === "error") {
-        showError(`Ablation error: ${msg.message}`);
-      }
-    });
-  } catch (err) {
-    if (err.name === "AbortError") {
-      showError("Prompt ablation cancelled.");
-    } else {
-      showError(`Ablation failed: ${err.message}`);
-    }
-    if (!state.lastReport) {
-      els.verdictPill.textContent = state.lastAblation ? "ABLATED" : "READY";
-      els.verdictPill.className = state.lastAblation ? "badge badge-info" : "badge badge-neutral";
+      els.verdictPill.textContent = "READY";
+      els.verdictPill.className = "badge badge-neutral";
     }
   } finally {
     stopProgress();
@@ -1019,7 +840,7 @@ async function exportHtmlReport() {
   const res = await fetch("/api/report/html", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ report: state.lastReport, ablation: state.lastAblation }),
+    body: JSON.stringify({ report: state.lastReport }),
   });
   if (!res.ok) {
     showError(`Export failed: HTTP ${res.status}`);
@@ -1045,7 +866,6 @@ filterBtns.forEach((btn) => {
 });
 
 // Event listeners
-els.presetSelect.addEventListener("change", () => applyPreset(els.presetSelect.value));
 els.configSummaryBtn.addEventListener("click", () => openDrawer("dtab-models"));
 els.btnOpenDrawer.addEventListener("click", () => openDrawer("dtab-models"));
 els.btnCloseDrawer.addEventListener("click", () => closeDrawer());
@@ -1053,14 +873,15 @@ els.btnDrawerDone.addEventListener("click", () => closeDrawer());
 
 els.btnInspect.addEventListener("click", runInspectStream);
 els.btnStartConfigure.addEventListener("click", () => openDrawer("dtab-models"));
-els.btnLoadDemo.addEventListener("click", () => {
-  const mockKey = Object.keys(state.presets).find((k) => state.presets[k].mode === "mock");
-  if (mockKey) applyPreset(mockKey);
-});
 els.btnClearSetup.addEventListener("click", resetToBlank);
-els.btnInsertSamplePrompts.addEventListener("click", () => {
-  els.baselinePrompt.value = SAMPLE_PROMPT_TEMPLATE;
-  els.candidatePrompt.value = SAMPLE_PROMPT_TEMPLATE;
+els.btnSamplePass.addEventListener("click", () => {
+  els.baselinePrompt.value = SAMPLE_PROMPT_PASS;
+  els.candidatePrompt.value = SAMPLE_PROMPT_PASS;
+  updateConfigSummary();
+});
+els.btnSampleHold.addEventListener("click", () => {
+  els.baselinePrompt.value = SAMPLE_PROMPT_PASS;
+  els.candidatePrompt.value = SAMPLE_PROMPT_HOLD_CANDIDATE;
   updateConfigSummary();
 });
 els.btnInsertSampleCase.addEventListener("click", () => {
@@ -1071,15 +892,11 @@ els.btnEmptyRun.addEventListener("click", runInspectStream);
 els.btnOverviewRun.addEventListener("click", runInspectStream);
 els.btnBreakagesRun.addEventListener("click", runInspectStream);
 els.btnEmptyConfig.addEventListener("click", () => openDrawer("dtab-prompts"));
-els.btnEmptyAblate.addEventListener("click", runAblation);
-els.btnAblate.addEventListener("click", runAblation);
-els.btnRerunAblate.addEventListener("click", runAblation);
 els.btnCancelRun.addEventListener("click", cancelActiveRun);
 els.btnRunningCancel.addEventListener("click", cancelActiveRun);
 els.btnExport.addEventListener("click", exportHtmlReport);
 
 [
-  els.modeSelect,
   els.baselineModel,
   els.candidateModel,
   els.repeatsInput,
@@ -1093,45 +910,13 @@ els.btnExport.addEventListener("click", exportHtmlReport);
 ].forEach((input) => input.addEventListener("input", updateConfigSummary));
 
 async function init() {
-  const res = await fetch("/api/presets");
+  const res = await fetch("/api/config");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
-  state.presets = data.presets || {};
   state.defaultProject = (data.default_project || "").trim();
-  els.presetSelect.replaceChildren();
-
-  const blankOpt = el("option", "", "Custom setup (Live Vertex AI)");
-  blankOpt.value = "";
-  els.presetSelect.appendChild(blankOpt);
-
-  const liveEntries = Object.entries(state.presets).filter(([, p]) => p.mode === "vertex_gemini");
-  const mockEntries = Object.entries(state.presets).filter(([, p]) => p.mode !== "vertex_gemini");
-
-  if (liveEntries.length) {
-    const liveGroup = el("optgroup");
-    liveGroup.label = "Live Vertex AI Templates";
-    for (const [key, preset] of liveEntries) {
-      const opt = el("option", "", preset.suite_name);
-      opt.value = key;
-      liveGroup.appendChild(opt);
-    }
-    els.presetSelect.appendChild(liveGroup);
-  }
-
-  if (mockEntries.length) {
-    const mockGroup = el("optgroup");
-    mockGroup.label = "Simulated Demos (Mock)";
-    for (const [key, preset] of mockEntries) {
-      const opt = el("option", "", preset.suite_name);
-      opt.value = key;
-      mockGroup.appendChild(opt);
-    }
-    els.presetSelect.appendChild(mockGroup);
-  }
-
   resetToBlank();
 }
 
 init().catch((err) => {
-  showError(`Failed to load presets: ${err.message}`);
+  showError(`Failed to load configuration: ${err.message}`);
 });

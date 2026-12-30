@@ -1,14 +1,25 @@
 from __future__ import annotations
 
-from model_change_check import run_upgrade_check
+import pytest
+from pydantic import ValidationError
+
+from model_change_check import InspectRequest, run_upgrade_check
 from model_change_check.inspector import build_executor, resolve_model_pricing
-from model_change_check.presets import get_presets
 from model_change_check.schemas import TargetSpec
+from conftest import StubTargetExecutor, make_inspect_request
 
 
-def test_regression_preset_holds_with_schema_tool_and_receipt_breakages() -> None:
-    req = get_presets()["gemini-retirement-regression"]
-    report = run_upgrade_check(req)
+def test_regression_holds_with_schema_tool_and_receipt_breakages() -> None:
+    req = make_inspect_request(repeats=2)
+    base_exec = StubTargetExecutor(req.baseline.model, cost_usd=0.0022)
+    cand_exec = StubTargetExecutor(
+        req.candidate.model,
+        fail_schema_ids={"case-001"},
+        drop_tool_ids={"case-002"},
+        fabricate_receipt_ids={"case-003"},
+        cost_usd=0.0018,
+    )
+    report = run_upgrade_check(req, baseline_executor=base_exec, candidate_executor=cand_exec)
     assert report.gate.verdict == "HOLD"
     assert report.gate.schema_breakage_count == 1
     assert report.gate.tool_call_breakage_count == 1
@@ -17,10 +28,17 @@ def test_regression_preset_holds_with_schema_tool_and_receipt_breakages() -> Non
     assert report.cost_delta_pct is not None and report.cost_delta_pct < 0
 
 
-def test_clean_preset_ships_and_reports_progress_events() -> None:
-    req = get_presets()["gemini-retirement-clean"]
+def test_clean_upgrade_ships_and_reports_progress_events() -> None:
+    req = make_inspect_request(repeats=2)
+    base_exec = StubTargetExecutor(req.baseline.model, fail_schema_ids={"case-004"}, cost_usd=0.0022)
+    cand_exec = StubTargetExecutor(req.candidate.model, cost_usd=0.0016)
     events: list[dict] = []
-    report = run_upgrade_check(req, on_event=events.append)
+    report = run_upgrade_check(
+        req,
+        baseline_executor=base_exec,
+        candidate_executor=cand_exec,
+        on_event=events.append,
+    )
     assert report.gate.verdict == "SHIP"
     assert report.gate.schema_breakage_count == 0
     assert report.gate.tool_call_breakage_count == 0
@@ -29,11 +47,22 @@ def test_clean_preset_ships_and_reports_progress_events() -> None:
     assert events[-1]["completed"] == events[-1]["total"]
 
 
+def test_only_vertex_gemini_mode_is_accepted() -> None:
+    req_data = make_inspect_request(repeats=1).model_dump()
+    req_data["mode"] = "unsupported_mode"
+    with pytest.raises(ValidationError):
+        InspectRequest.model_validate(req_data)
+
+    spec = TargetSpec(label="Base", model="gemini-helium")
+    with pytest.raises(ValueError, match="Unsupported execution mode"):
+        build_executor(spec, mode="unsupported_mode")
+
+
 def test_resolve_model_pricing_uses_defaults_and_overrides() -> None:
     default_spec = TargetSpec(label="Base", model="gemini-3.5-flash-lite")
     assert resolve_model_pricing(default_spec) == (0.30, 2.50)
 
-    prefixed_spec = TargetSpec(label="Cand", model="models/gemini-4-hydrogen")
+    prefixed_spec = TargetSpec(label="Cand", model="models/gemini-helium")
     assert resolve_model_pricing(prefixed_spec) == (1.50, 7.50)
 
     override_spec = TargetSpec(
@@ -43,9 +72,12 @@ def test_resolve_model_pricing_uses_defaults_and_overrides() -> None:
         cost_per_1m_output_usd=5.0,
     )
     assert resolve_model_pricing(override_spec) == (1.0, 5.0)
-    ex = build_executor(override_spec, mode="vertex_gemini", project="demo-proj")
+    ex = build_executor(override_spec, mode="vertex_gemini", project="test-gcp-project")
     assert getattr(ex, "cost_per_1m_input_usd") == 1.0
     assert getattr(ex, "cost_per_1m_output_usd") == 5.0
 
-    unknown_spec = TargetSpec(label="Unknown", model="gemini-helium")
+    helium_spec = TargetSpec(label="Helium", model="gemini-helium")
+    assert resolve_model_pricing(helium_spec) == (1.50, 7.50)
+
+    unknown_spec = TargetSpec(label="Unknown", model="gemini-custom-unpriced")
     assert resolve_model_pricing(unknown_spec) == (None, None)

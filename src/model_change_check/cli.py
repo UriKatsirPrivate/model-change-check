@@ -1,4 +1,4 @@
-"""Typer CLI (`mcc inspect`, `mcc ablate`, `mcc serve`) for Model-Change Check."""
+"""Typer CLI (`mcc inspect`, `mcc serve`) for Model-Change Check."""
 
 from __future__ import annotations
 
@@ -9,14 +9,13 @@ import typer
 import uvicorn
 import yaml
 
-from model_change_check.ablation import run_ablation
 from model_change_check.inspector import run_upgrade_check
 from model_change_check.report import render_upgrade_html, render_upgrade_markdown
-from model_change_check.schemas import AblationRequest, InspectRequest
+from model_change_check.schemas import InspectRequest
 
 app = typer.Typer(
     name="mcc",
-    help="Model-Change Check: replay real cases, inspect breakages & prompt ablations, gate releases.",
+    help="Model-Change Check: replay real cases, inspect breakages, and gate releases.",
     no_args_is_help=True,
 )
 
@@ -44,7 +43,7 @@ def _write_text(path: Path, content: str) -> None:
 @app.command()
 def inspect(
     suite: Path = typer.Argument(..., help="JSON or YAML InspectRequest suite file."),
-    mode: str | None = typer.Option(None, "--mode", help="Override mode: mock | vertex_gemini."),
+    mode: str | None = typer.Option(None, "--mode", help="Execution mode (vertex_gemini)."),
     project: str | None = typer.Option(None, "--project", help="GCP project for vertex_gemini."),
     location: str | None = typer.Option(None, "--location", help="Vertex AI location (default: global)."),
     baseline_model: str | None = typer.Option(None, "--baseline-model", help="Override baseline model ID."),
@@ -83,44 +82,6 @@ def inspect(
 
     if report.gate.verdict != "SHIP":
         raise typer.Exit(code=1)
-
-
-@app.command()
-def ablate(
-    suite: Path = typer.Argument(..., help="JSON or YAML InspectRequest or AblationRequest file."),
-    max_calls: int = typer.Option(120, "--max-calls", help="Hard cap on total model calls."),
-    json_out: Path | None = typer.Option(None, "--json", help="Write JSON AblationReport."),
-) -> None:
-    """Run leave-one-out prompt clause ablation and report dead tokens."""
-    try:
-        data = _load_structured(suite)
-        if "target" not in data and "candidate" in data:
-            data = {
-                "suite_name": data.get("suite_name", "ablation"),
-                "mode": data.get("mode", "mock"),
-                "project": data.get("project"),
-                "location": data.get("location", "global"),
-                "target": data["candidate"],
-                "cases": data["cases"],
-                "max_calls": max_calls,
-            }
-        else:
-            data["max_calls"] = max_calls
-        req = AblationRequest.model_validate(data)
-        report = run_ablation(req)
-    except Exception as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-
-    typer.echo(
-        f"Ablation ({report.model}): full pass={report.full_prompt_pass_rate:.1%} | "
-        f"dead clauses={report.dead_token_clauses}/{report.evaluated_clauses} "
-        f"(~{report.dead_token_estimate} tokens) | calls={report.total_calls_executed}"
-    )
-    for cl in report.clauses:
-        typer.echo(f"  {cl.clause_id} [{cl.classification:10s}] Δ={cl.delta_vs_full:+.1%} | {cl.clause_text}")
-    if json_out is not None:
-        _write_text(json_out, report.model_dump_json(indent=2) + "\n")
 
 
 @app.command()

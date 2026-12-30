@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "model-change-check"
 version = "0.1.0"
-description = "Replay real cases before an LLM upgrade, inspect schema/tool breakages and prompt ablations, and emit a SHIP/HOLD release report."
+description = "Replay real cases before an LLM upgrade, inspect schema/tool breakages, and emit a SHIP/HOLD release report."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

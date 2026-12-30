@@ -13,8 +13,8 @@
     <div class="topbar-inner">
       <div class="brand">
         <h1>Model-Change Check</h1>
-        <span class="brand-sep" aria-hidden="true">/</span>
-        <span class="brand-tag">evallab</span>
+        <span class="brand-sep" aria-hidden="true">·</span>
+        <span class="brand-tag">powered by <a href="https://pypi.org/project/evallab/" target="_blank" rel="noopener noreferrer" class="brand-link">evallab</a></span>
       </div>
       <div class="topbar-actions">
         <span id="verdict-pill" class="badge badge-neutral" aria-live="polite">READY</span>
@@ -26,9 +26,6 @@
   <section class="command-bar" aria-label="Quick run controls">
     <div class="command-bar-inner">
       <div class="command-group">
-        <label class="sr-only" for="preset-select">Preset scenario</label>
-        <select id="preset-select" class="preset-select" aria-label="Preset scenario"></select>
-
         <button type="button" id="config-summary-btn" class="config-chip" aria-haspopup="dialog" aria-controls="setup-drawer">
           <span id="summary-models" class="chip-models">Not configured</span>
           <span id="summary-meta" class="chip-meta">Live Vertex AI</span>
@@ -100,18 +97,14 @@
 
         <div id="blank-setup-view" class="blank-setup-view">
           <p class="empty-lead">
-            Configure your baseline and candidate Vertex AI models, system prompts, and test cases to run a live evaluation — or load a simulated demo to explore how the workbench works.
+            Configure your baseline and candidate Vertex AI models, system prompts, and test cases to run a live evaluation.
           </p>
           <div class="empty-actions">
             <button type="button" id="btn-start-configure" class="btn btn-primary">Configure Live Run</button>
-            <button type="button" id="btn-load-demo" class="btn btn-secondary">Load Demo (Mock)</button>
           </div>
-          <p class="empty-note">
-            No mock data is loaded or run unless you explicitly choose a demo.
-          </p>
         </div>
 
-        <div id="ready-setup-view" hidden>
+        <div id="ready-setup-view" class="ready-setup-view" hidden>
           <div class="setup-strip" aria-label="Selected configuration">
             <span id="empty-mode-tag" class="mode-badge mode-badge-live">Live Vertex AI</span>
             <span id="empty-models" class="setup-strip-models"></span>
@@ -119,22 +112,12 @@
             <span id="empty-details" class="setup-strip-meta"></span>
           </div>
 
-          <div class="action-cards">
-            <article class="action-card action-card-primary">
-              <h3>Upgrade Check</h3>
-              <p>
-                Compare baseline vs. candidate on every test case to catch broken JSON, dropped tools, and get a <strong>SHIP / HOLD</strong> verdict.
-              </p>
-              <button type="button" id="btn-empty-run" class="btn btn-primary">Run Upgrade Check</button>
-            </article>
+          <p class="empty-lead">
+            Compare baseline vs. candidate on every test case to catch broken JSON, dropped tools, output diffs, and get a <strong>SHIP / HOLD</strong> verdict.
+          </p>
 
-            <article class="action-card">
-              <h3>Prompt Ablation</h3>
-              <p>
-                Drop one instruction line at a time from the candidate system prompt to see which rules matter and which are dead tokens to cut.
-              </p>
-              <button type="button" id="btn-empty-ablate" class="btn btn-secondary">Run Prompt Ablation</button>
-            </article>
+          <div class="empty-actions">
+            <button type="button" id="btn-empty-run" class="btn btn-primary">Run Upgrade Check</button>
           </div>
 
           <p class="empty-footer">
@@ -155,7 +138,7 @@
             <div>
               <div class="verdict-title-row">
                 <p id="recommendation-banner" class="verdict-rec"></p>
-                <span id="inspect-mode-badge" class="mode-badge mode-badge-demo" hidden>Simulated demo · Completed</span>
+                <span id="inspect-mode-badge" class="mode-badge mode-badge-live" hidden>Live Vertex AI · Completed</span>
               </div>
               <p id="verdict-meta" class="verdict-meta"></p>
             </div>
@@ -200,9 +183,6 @@
           <button type="button" role="tab" id="tab-breakages" aria-selected="false" tabindex="-1">
             Breakages <span id="count-breakages" class="tab-count" hidden></span>
           </button>
-          <button type="button" role="tab" id="tab-ablation" aria-selected="false" tabindex="-1">
-            Prompt Ablation <span id="count-ablation" class="tab-count" hidden></span>
-          </button>
         </div>
 
         <div class="tab-panels">
@@ -232,7 +212,7 @@
                         <th>Group</th>
                         <th>Pass Rate</th>
                         <th>Output Diff</th>
-                        <th>Status</th>
+                        <th>Result</th>
                         <th>Violations</th>
                       </tr>
                     </thead>
@@ -288,43 +268,6 @@
               </div>
             </div>
           </div>
-
-          <div role="tabpanel" id="panel-ablation" aria-labelledby="tab-ablation" hidden="until-found">
-            <div class="panel-inner">
-              <div id="ablation-status-banner" class="run-status-banner" hidden aria-live="polite">
-                <div class="run-status-main">
-                  <span id="ablation-mode-badge" class="mode-badge mode-badge-demo">Simulated demo · Completed</span>
-                  <span id="ablation-timestamp" class="run-status-time"></span>
-                </div>
-                <button type="button" id="btn-rerun-ablate" class="btn btn-secondary btn-sm">Re-run Prompt Ablation</button>
-              </div>
-
-              <div id="ablation-summary-row" class="panel-toolbar" hidden>
-                <p id="ablation-summary" class="toolbar-summary"></p>
-              </div>
-
-              <div id="ablation-empty" class="inline-empty">
-                <p>No prompt ablation has been run yet. Drop one instruction line at a time from the candidate system prompt to find critical rules vs. dead tokens (max 120 calls).</p>
-                <button type="button" id="btn-run-ablate" class="btn btn-primary btn-sm">Run Prompt Ablation</button>
-              </div>
-
-              <div id="ablation-table-wrap" tabindex="0" role="region" aria-labelledby="ablation-caption" class="table-wrapper" hidden>
-                <table class="data-table ablation-table">
-                  <caption id="ablation-caption" class="sr-only">Leave-one-out prompt clause impact</caption>
-                  <thead>
-                    <tr id="ablation-thead-row">
-                      <th>Clause</th>
-                      <th>Impact</th>
-                      <th>Δ Pass</th>
-                      <th>~Tok</th>
-                      <th>Instruction Text</th>
-                    </tr>
-                  </thead>
-                  <tbody id="ablation-tbody"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
         </div>
       </section>
     </div>
@@ -341,21 +284,13 @@
       </header>
 
       <div class="drawer-tabs" role="tablist" aria-label="Configuration sections">
-        <button type="button" role="tab" id="dtab-models" aria-selected="true" tabindex="0">Models &amp; Mode</button>
+        <button type="button" role="tab" id="dtab-models" aria-selected="true" tabindex="0">Models &amp; Project</button>
         <button type="button" role="tab" id="dtab-prompts" aria-selected="false" tabindex="-1">System Prompts</button>
         <button type="button" role="tab" id="dtab-cases" aria-selected="false" tabindex="-1">Cases JSON</button>
       </div>
 
       <div class="drawer-body">
         <div role="tabpanel" id="dpanel-models" aria-labelledby="dtab-models" tabindex="0" class="drawer-section">
-          <label class="field">
-            <span>Execution Mode</span>
-            <select id="mode-select">
-              <option value="vertex_gemini" selected>Vertex AI Gemini (Live)</option>
-              <option value="mock">Simulated demo (Mock)</option>
-            </select>
-          </label>
-
           <div class="field-pair">
             <label class="field">
               <span>Baseline Model</span>
@@ -413,8 +348,11 @@
 
         <div role="tabpanel" id="dpanel-prompts" aria-labelledby="dtab-prompts" hidden class="drawer-section">
           <div class="section-action-bar">
-            <span class="section-action-note">Compare current vs. candidate instructions</span>
-            <button type="button" id="btn-insert-sample-prompts" class="btn btn-secondary btn-xs">+ Sample prompts</button>
+            <span class="section-action-note">Sample prompts</span>
+            <div class="section-action-group">
+              <button type="button" id="btn-sample-pass" class="btn btn-secondary btn-xs">+ Passing (SHIP)</button>
+              <button type="button" id="btn-sample-hold" class="btn btn-secondary btn-xs">+ Gated (HOLD)</button>
+            </div>
           </div>
           <label class="field">
             <span class="field-label-row">
@@ -433,7 +371,7 @@
           </label>
 
           <p class="field-hint">
-            Optional for Upgrade Check — if left blank, the model falls back to <code>"Respond concisely and accurately."</code> (a Candidate prompt is required for Prompt Ablation).
+            Optional — if left blank, the model falls back to <code>"Respond concisely and accurately."</code>
           </p>
         </div>
 

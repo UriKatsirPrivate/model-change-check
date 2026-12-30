@@ -16,23 +16,15 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from model_change_check.ablation import run_ablation
 from model_change_check.inspector import run_upgrade_check
-from model_change_check.presets import get_presets
 from model_change_check.report import render_upgrade_html
-from model_change_check.schemas import (
-    AblationReport,
-    AblationRequest,
-    InspectRequest,
-    UpgradeReport,
-)
+from model_change_check.schemas import InspectRequest, UpgradeReport
 
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 
 
 class ReportExportRequest(BaseModel):
     report: UpgradeReport
-    ablation: AblationReport | None = None
 
 
 @functools.lru_cache(maxsize=1)
@@ -69,7 +61,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Model-Change Check",
         version="0.1.0",
-        description="LLM model-upgrade inspector, ablation heatmap, and evallab release gate.",
+        description="LLM model-upgrade inspector and evallab release gate.",
     )
 
     @app.middleware("http")
@@ -88,12 +80,10 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "model-change-check", "version": "0.1.0"}
 
-    @app.get("/api/presets")
-    def list_presets(_: None = Depends(verify_api_key)) -> dict[str, Any]:
-        presets = get_presets()
+    @app.get("/api/config")
+    def get_config(_: None = Depends(verify_api_key)) -> dict[str, Any]:
         return {
             "default_project": detect_default_project(),
-            "presets": {k: v.model_dump() for k, v in presets.items()},
         }
 
     @app.post("/api/inspect", response_model=UpgradeReport)
@@ -144,60 +134,12 @@ def create_app() -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.post("/api/ablate", response_model=AblationReport)
-    async def ablate_prompt(
-        payload: AblationRequest,
-        _: None = Depends(verify_api_key),
-    ) -> AblationReport:
-        try:
-            return await asyncio.to_thread(run_ablation, payload)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @app.post("/api/ablate/stream")
-    async def ablate_prompt_stream(
-        payload: AblationRequest,
-        _: None = Depends(verify_api_key),
-    ) -> StreamingResponse:
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        loop = asyncio.get_running_loop()
-
-        def _on_event(ev: dict[str, Any]) -> None:
-            loop.call_soon_threadsafe(queue.put_nowait, ev)
-
-        async def _worker() -> None:
-            try:
-                report = await asyncio.to_thread(run_ablation, payload, on_event=_on_event)
-                await queue.put({"type": "complete", "report": report.model_dump()})
-            except Exception as exc:
-                await queue.put({"type": "error", "message": str(exc)})
-            finally:
-                await queue.put(None)
-
-        async def _event_gen() -> AsyncIterator[str]:
-            task = asyncio.create_task(_worker())
-            try:
-                while True:
-                    item = await queue.get()
-                    if item is None:
-                        break
-                    yield f"data: {json.dumps(item)}\n\n"
-            finally:
-                if not task.done():
-                    task.cancel()
-
-        return StreamingResponse(
-            _event_gen(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-
     @app.post("/api/report/html")
     def export_html_report(
         payload: ReportExportRequest,
         _: None = Depends(verify_api_key),
     ) -> HTMLResponse:
-        doc = render_upgrade_html(payload.report, payload.ablation)
+        doc = render_upgrade_html(payload.report)
         return HTMLResponse(
             content=doc,
             headers={

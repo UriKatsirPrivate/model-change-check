@@ -6,7 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from model_change_check.api import create_app
-from model_change_check.presets import get_presets
+from model_change_check.schemas import TargetSpec
+from conftest import StubTargetExecutor, make_inspect_request
 
 
 def test_health_and_security_headers() -> None:
@@ -19,11 +20,16 @@ def test_health_and_security_headers() -> None:
     assert "default-src 'self'" in res.headers["content-security-policy"]
 
 
-def test_inspect_stream_and_html_export_escapes_xss() -> None:
+def test_inspect_stream_and_html_export_escapes_xss(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _stub_builder(spec: TargetSpec, **_: object) -> StubTargetExecutor:
+        if spec.label == "Candidate":
+            return StubTargetExecutor(spec.model, fail_schema_ids={"case-001"})
+        return StubTargetExecutor(spec.model)
+
+    monkeypatch.setattr("model_change_check.inspector.build_executor", _stub_builder)
     client = TestClient(create_app())
-    preset = get_presets()["gemini-retirement-regression"]
     xss = "<script>alert('xss')</script>"
-    payload = preset.model_copy(update={"suite_name": xss}).model_dump()
+    payload = make_inspect_request(repeats=1).model_copy(update={"suite_name": xss}).model_dump()
 
     with client.stream("POST", "/api/inspect/stream", json=payload) as resp:
         assert resp.status_code == 200
@@ -45,6 +51,6 @@ def test_inspect_stream_and_html_export_escapes_xss() -> None:
 def test_optional_api_key_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCC_API_KEY", "test-secret-key")
     client = TestClient(create_app())
-    assert client.get("/api/presets").status_code == 401
-    assert client.get("/api/presets", headers={"X-API-Key": "wrong"}).status_code == 401
-    assert client.get("/api/presets", headers={"X-API-Key": "test-secret-key"}).status_code == 200
+    assert client.get("/api/config").status_code == 401
+    assert client.get("/api/config", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert client.get("/api/config", headers={"X-API-Key": "test-secret-key"}).status_code == 200

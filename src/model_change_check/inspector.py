@@ -9,7 +9,6 @@ from typing import Any
 from evallab import (
     EvalRecord,
     GeminiTargetExecutor,
-    MockTargetExecutor,
     TargetExecutor,
     gate,
     run_suite,
@@ -28,9 +27,8 @@ ProgressHook = Callable[[dict[str, Any]], None]
 # Callers can override per target via TargetSpec.cost_per_1m_input_usd / cost_per_1m_output_usd.
 GEMINI_MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float]] = {
     "gemini-4-carbon": (4.00, 20.00),
-    "gemini-4-argon": (4.00, 20.00),
     "gemini-4-neon": (3.00, 15.00),
-    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
     "gemini-3.8-flash": (1.50, 7.50),
     "gemini-3.7-flash": (1.50, 7.50),
     "gemini-3.6-flash": (1.50, 7.50),
@@ -55,20 +53,11 @@ def resolve_model_pricing(spec: TargetSpec) -> tuple[float | None, float | None]
 def build_executor(
     spec: TargetSpec,
     *,
-    mode: str,
+    mode: str = "vertex_gemini",
     project: str | None = None,
     location: str = "global",
 ) -> TargetExecutor:
-    """Create either a deterministic MockTargetExecutor or a live Vertex GeminiTargetExecutor."""
-    if mode == "mock":
-        return MockTargetExecutor(
-            model_name=spec.model,
-            fail_schema_case_ids=set(spec.mock_fail_schema_ids),
-            drop_tool_case_ids=set(spec.mock_drop_tool_ids),
-            fabricate_receipt_case_ids=set(spec.mock_fabricate_receipt_ids),
-            call_forbidden_case_ids=set(spec.mock_call_forbidden_ids),
-            cost_usd=spec.mock_cost_usd,
-        )
+    """Create a live Vertex AI GeminiTargetExecutor."""
     if mode == "vertex_gemini":
         cost_in, cost_out = resolve_model_pricing(spec)
         return GeminiTargetExecutor(
