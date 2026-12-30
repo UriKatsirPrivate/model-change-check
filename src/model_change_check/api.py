@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hmac
 import json
 import os
@@ -32,6 +33,27 @@ STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 class ReportExportRequest(BaseModel):
     report: UpgradeReport
     ablation: AblationReport | None = None
+
+
+@functools.lru_cache(maxsize=1)
+def _detect_adc_project() -> str | None:
+    """Best-effort detection of the default GCP project ID from local/Cloud Run credentials."""
+    try:
+        import google.auth
+
+        _, detected = google.auth.default()
+        val = (detected or "").strip()
+        return val or None
+    except Exception:
+        return None
+
+
+def detect_default_project() -> str | None:
+    """Return GOOGLE_CLOUD_PROJECT if set, otherwise the credential's default project ID."""
+    env_project = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+    if env_project:
+        return env_project
+    return _detect_adc_project()
 
 
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
@@ -70,6 +92,7 @@ def create_app() -> FastAPI:
     def list_presets(_: None = Depends(verify_api_key)) -> dict[str, Any]:
         presets = get_presets()
         return {
+            "default_project": detect_default_project(),
             "presets": {k: v.model_dump() for k, v in presets.items()},
         }
 
@@ -130,6 +153,44 @@ def create_app() -> FastAPI:
             return await asyncio.to_thread(run_ablation, payload)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/ablate/stream")
+    async def ablate_prompt_stream(
+        payload: AblationRequest,
+        _: None = Depends(verify_api_key),
+    ) -> StreamingResponse:
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def _on_event(ev: dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, ev)
+
+        async def _worker() -> None:
+            try:
+                report = await asyncio.to_thread(run_ablation, payload, on_event=_on_event)
+                await queue.put({"type": "complete", "report": report.model_dump()})
+            except Exception as exc:
+                await queue.put({"type": "error", "message": str(exc)})
+            finally:
+                await queue.put(None)
+
+        async def _event_gen() -> AsyncIterator[str]:
+            task = asyncio.create_task(_worker())
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    yield f"data: {json.dumps(item)}\n\n"
+            finally:
+                if not task.done():
+                    task.cancel()
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/report/html")
     def export_html_report(

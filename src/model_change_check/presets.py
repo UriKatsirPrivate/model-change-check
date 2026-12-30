@@ -303,8 +303,8 @@ def get_presets() -> dict[str, InspectRequest]:
             cases=cases,
             gate_config=GateConfig(bootstrap_samples=1000, seed=42),
         ),
-        "vertex-live-flash-lite-to-hydrogen": InspectRequest(
-            suite_name="Live Vertex AI: Gemini 3.5 Flash-Lite → Gemini 4 Hydrogen",
+        "vertex-live-flash-lite-to-helium": InspectRequest(
+            suite_name="Live Vertex AI: Gemini 3.5 Flash-Lite → Gemini Helium",
             mode="vertex_gemini",
             repeats=1,
             baseline=TargetSpec(
@@ -313,8 +313,8 @@ def get_presets() -> dict[str, InspectRequest]:
                 system_instruction=DEFAULT_SYSTEM_PROMPT,
             ),
             candidate=TargetSpec(
-                label="Candidate (Gemini 4 Hydrogen — live Vertex AI)",
-                model="gemini-4-hydrogen",
+                label="Candidate (Gemini Helium — live Vertex AI)",
+                model="gemini-helium",
                 system_instruction=DEFAULT_SYSTEM_PROMPT,
             ),
             cases=cases,

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
+
 import pytest
+from fastapi.testclient import TestClient
 
 from model_change_check import AblationRequest, run_ablation, split_prompt_clauses
+from model_change_check.api import create_app
 from model_change_check.presets import get_presets
 
 
@@ -51,3 +55,30 @@ def test_ablation_enforces_hard_max_calls_guard() -> None:
     too_small = req.model_copy(update={"max_calls": 6})
     with pytest.raises(ValueError, match="too small"):
         run_ablation(too_small)
+
+
+def test_ablate_stream_emits_progress_and_complete() -> None:
+    client = TestClient(create_app())
+    preset = get_presets()["gemini-retirement-clean"]
+    payload = AblationRequest(
+        suite_name="stream-ablation-test",
+        mode="mock",
+        target=preset.candidate,
+        cases=preset.cases,
+        max_calls=120,
+    ).model_dump()
+
+    with client.stream("POST", "/api/ablate/stream", json=payload) as resp:
+        assert resp.status_code == 200
+        events = [
+            json.loads(line.removeprefix("data:").strip())
+            for line in resp.iter_lines()
+            if line.startswith("data:")
+        ]
+
+    progress_events = [ev for ev in events if ev["type"] == "progress"]
+    assert len(progress_events) >= 7
+    assert progress_events[0]["stage"] == "full_prompt"
+    assert any(ev["stage"] == "clause" and ev["clause_id"] == "C01" for ev in progress_events)
+    assert events[-1]["type"] == "complete"
+    assert events[-1]["report"]["total_calls_executed"] == 42

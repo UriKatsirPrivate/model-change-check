@@ -5,198 +5,455 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Model-Change Check — eval.genaitools.cloud</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 17l4.5 4.5L23 11.5' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div>
+      <div class="brand">
         <h1>Model-Change Check</h1>
-        <p class="subtitle">Replay real cases before an upgrade · powered by <code>evallab</code></p>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="brand-tag">evallab</span>
       </div>
       <div class="topbar-actions">
         <span id="verdict-pill" class="badge badge-neutral" aria-live="polite">READY</span>
-        <button type="button" id="btn-export-html" class="btn btn-secondary" disabled>Export HTML Report</button>
+        <button type="button" id="btn-export-html" class="btn btn-ghost btn-sm" disabled>Export HTML</button>
       </div>
     </div>
   </header>
 
+  <section class="command-bar" aria-label="Quick run controls">
+    <div class="command-bar-inner">
+      <div class="command-group">
+        <label class="sr-only" for="preset-select">Preset scenario</label>
+        <select id="preset-select" class="preset-select" aria-label="Preset scenario"></select>
+
+        <button type="button" id="config-summary-btn" class="config-chip" aria-haspopup="dialog" aria-controls="setup-drawer">
+          <span id="summary-models" class="chip-models">Not configured</span>
+          <span id="summary-meta" class="chip-meta">Live Vertex AI</span>
+        </button>
+      </div>
+
+      <div class="command-actions">
+        <button type="button" id="btn-open-drawer" class="btn btn-secondary" aria-expanded="false" aria-controls="setup-drawer">
+          Configure
+        </button>
+        <button type="button" id="btn-run-inspect" class="btn btn-primary" disabled>
+          Run Upgrade Check
+        </button>
+      </div>
+    </div>
+
+    <div id="progress-strip" class="progress-strip" hidden aria-live="polite">
+      <div class="progress-strip-inner">
+        <span class="spinner" aria-hidden="true"></span>
+        <div class="progress-strip-copy">
+          <div class="progress-strip-top">
+            <strong id="progress-title" class="progress-title">Running…</strong>
+            <span id="status-text" class="status-text">Starting…</span>
+          </div>
+          <progress id="run-progress" class="progress-bar" max="100" value="0"></progress>
+        </div>
+        <div class="progress-strip-meta">
+          <span id="progress-pct" class="progress-pct">0%</span>
+          <span id="progress-elapsed" class="progress-elapsed">0.0s</span>
+          <button type="button" id="btn-cancel-run" class="btn btn-ghost btn-xs">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <main class="container">
-    <section class="panel controls-panel" aria-labelledby="controls-heading">
-      <div class="controls-header">
-        <h2 id="controls-heading">Upgrade Configuration</h2>
-        <div class="preset-bar">
-          <label for="preset-select">Preset:</label>
-          <select id="preset-select"></select>
-          <label for="mode-select">Mode:</label>
-          <select id="mode-select">
-            <option value="mock">Mock (instant synthetic demo)</option>
-            <option value="vertex_gemini">Vertex AI Gemini (live ADC)</option>
-          </select>
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <section id="running-state" class="running-state" hidden aria-live="polite" aria-labelledby="running-title">
+      <div class="running-card">
+        <div class="running-header">
+          <span class="spinner spinner-lg" aria-hidden="true"></span>
+          <div>
+            <h2 id="running-title">Running evaluation…</h2>
+            <p id="running-subtitle" class="running-subtitle"></p>
+          </div>
         </div>
-      </div>
 
-      <div class="form-grid">
-        <label class="field">
-          <span>Baseline Model</span>
-          <input type="text" id="baseline-model" value="gemini-3.7-flash">
-        </label>
-        <label class="field">
-          <span>Candidate Model</span>
-          <input type="text" id="candidate-model" value="gemini-helium">
-        </label>
-        <label class="field">
-          <span>Repeats (K)</span>
-          <input type="number" id="repeats-input" min="1" max="5" value="2">
-        </label>
-        <label class="field">
-          <span>GCP Project (live mode)</span>
-          <input type="text" id="project-input" placeholder="Optional — uses GOOGLE_CLOUD_PROJECT">
-        </label>
-      </div>
+        <ol id="running-stages" class="stage-steps" aria-label="Execution stages"></ol>
 
-      <div class="prompt-grid">
-        <label class="field">
-          <span>Baseline System Prompt</span>
-          <textarea id="baseline-prompt" rows="5"></textarea>
-        </label>
-        <label class="field">
-          <span>Candidate System Prompt (also ablated in Heatmap tab)</span>
-          <textarea id="candidate-prompt" rows="5"></textarea>
-        </label>
-      </div>
+        <div class="running-bar-wrap">
+          <progress id="running-progress" class="progress-bar progress-bar-lg" max="100" value="0"></progress>
+          <div class="running-meta-row">
+            <span id="running-step" class="running-step">Initializing…</span>
+            <span id="running-metrics" class="running-metrics">0% · 0.0s</span>
+          </div>
+        </div>
 
-      <div class="action-bar">
-        <button type="button" id="btn-run-inspect" class="btn btn-primary">Run Upgrade Check (SSE)</button>
-        <button type="button" id="btn-run-ablate" class="btn btn-secondary">Run Prompt Ablation Heatmap</button>
-        <div class="progress-wrap" aria-live="polite">
-          <progress id="run-progress" max="100" value="0" hidden></progress>
-          <span id="status-text" class="status-text">Select a preset and run an upgrade check.</span>
+        <div class="running-footer">
+          <button type="button" id="btn-running-cancel" class="btn btn-secondary btn-sm">Cancel run</button>
         </div>
       </div>
     </section>
 
-    <section class="kpi-grid" aria-label="Key release metrics">
-      <article class="kpi-card">
-        <span class="kpi-label">Pass Rate (Base → Cand)</span>
-        <strong id="kpi-pass" class="kpi-value">—</strong>
-        <span id="kpi-ci" class="kpi-sub">95% cluster CI: —</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Breakages (Schema / Tool / Receipt)</span>
-        <strong id="kpi-breakages" class="kpi-value">—</strong>
-        <span id="kpi-mcnemar" class="kpi-sub">Exact McNemar: —</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Changed Outputs</span>
-        <strong id="kpi-changed" class="kpi-value">—</strong>
-        <span id="kpi-stability" class="kpi-sub">pass^k stability: —</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Cost Δ / Latency Δ</span>
-        <strong id="kpi-cost" class="kpi-value">—</strong>
-        <span id="kpi-latency" class="kpi-sub">Mean / P95 delta: —</span>
-      </article>
+    <section id="empty-state" class="empty-state" aria-labelledby="empty-heading">
+      <div class="empty-card">
+        <p class="empty-eyebrow">Model Upgrade Workbench</p>
+        <h2 id="empty-heading">Verify your model upgrade before shipping</h2>
+
+        <div id="blank-setup-view" class="blank-setup-view">
+          <p class="empty-lead">
+            Configure your baseline and candidate Vertex AI models, system prompts, and test cases to run a live evaluation — or load a simulated demo to explore how the workbench works.
+          </p>
+          <div class="empty-actions">
+            <button type="button" id="btn-start-configure" class="btn btn-primary">Configure Live Run</button>
+            <button type="button" id="btn-load-demo" class="btn btn-secondary">Load Demo (Mock)</button>
+          </div>
+          <p class="empty-note">
+            No mock data is loaded or run unless you explicitly choose a demo.
+          </p>
+        </div>
+
+        <div id="ready-setup-view" hidden>
+          <div class="setup-strip" aria-label="Selected configuration">
+            <span id="empty-mode-tag" class="mode-badge mode-badge-live">Live Vertex AI</span>
+            <span id="empty-models" class="setup-strip-models"></span>
+            <span class="setup-strip-dot" aria-hidden="true">·</span>
+            <span id="empty-details" class="setup-strip-meta"></span>
+          </div>
+
+          <div class="action-cards">
+            <article class="action-card action-card-primary">
+              <h3>Upgrade Check</h3>
+              <p>
+                Compare baseline vs. candidate on every test case to catch broken JSON, dropped tools, and get a <strong>SHIP / HOLD</strong> verdict.
+              </p>
+              <button type="button" id="btn-empty-run" class="btn btn-primary">Run Upgrade Check</button>
+            </article>
+
+            <article class="action-card">
+              <h3>Prompt Ablation</h3>
+              <p>
+                Drop one instruction line at a time from the candidate system prompt to see which rules matter and which are dead tokens to cut.
+              </p>
+              <button type="button" id="btn-empty-ablate" class="btn btn-secondary">Run Prompt Ablation</button>
+            </article>
+          </div>
+
+          <p class="empty-footer">
+            Want to change models, prompts, or test cases?
+            <button type="button" id="btn-empty-config" class="link-btn">Customize setup</button>
+            <span class="footer-sep" aria-hidden="true">·</span>
+            <button type="button" id="btn-clear-setup" class="link-btn link-btn-muted">Reset to blank</button>
+          </p>
+        </div>
+      </div>
     </section>
 
-    <section class="tabs-shell">
-      <div class="tablist" role="tablist" aria-label="Inspection views">
-        <button type="button" role="tab" id="tab-overview" aria-selected="true" tabindex="0">Overview &amp; Diffs</button>
-        <button type="button" role="tab" id="tab-breakages" aria-selected="false" tabindex="-1">Schema &amp; Tool Breakages</button>
-        <button type="button" role="tab" id="tab-ablation" aria-selected="false" tabindex="-1">Prompt Ablation Heatmap</button>
-        <button type="button" role="tab" id="tab-cases" aria-selected="false" tabindex="-1">Suite Cases JSON</button>
+    <div id="results-stage" class="results-stage" hidden>
+      <section id="gate-summary" class="gate-summary" hidden aria-label="Release gate summary">
+        <div id="verdict-banner" class="verdict-banner verdict-neutral">
+          <div class="verdict-banner-main">
+            <span id="verdict-badge" class="badge badge-neutral">READY</span>
+            <div>
+              <div class="verdict-title-row">
+                <p id="recommendation-banner" class="verdict-rec"></p>
+                <span id="inspect-mode-badge" class="mode-badge mode-badge-demo" hidden>Simulated demo · Completed</span>
+              </div>
+              <p id="verdict-meta" class="verdict-meta"></p>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-grid" aria-label="Key release metrics">
+          <article class="kpi-card">
+            <span class="kpi-label">Pass Rate</span>
+            <div class="kpi-value-row">
+              <strong id="kpi-pass" class="kpi-value">—</strong>
+              <span id="kpi-pass-delta" class="delta-pill" hidden></span>
+            </div>
+            <span id="kpi-ci" class="kpi-sub">95% cluster CI: —</span>
+          </article>
+
+          <article class="kpi-card">
+            <span class="kpi-label">Contract Breakages</span>
+            <strong id="kpi-breakages" class="kpi-value">—</strong>
+            <span id="kpi-breakages-sub" class="kpi-sub">Schema · Tool · Receipt</span>
+          </article>
+
+          <article class="kpi-card">
+            <span class="kpi-label">Output Stability</span>
+            <strong id="kpi-changed" class="kpi-value">—</strong>
+            <span id="kpi-stability" class="kpi-sub">pass^k: —</span>
+          </article>
+
+          <article class="kpi-card">
+            <span class="kpi-label">Cost &amp; Latency</span>
+            <strong id="kpi-cost" class="kpi-value">—</strong>
+            <span id="kpi-latency" class="kpi-sub">Mean / P95 delta: —</span>
+          </article>
+        </div>
+      </section>
+
+      <section class="tabs-shell" aria-label="Inspection results">
+        <div class="tablist" role="tablist" aria-label="Inspection views">
+          <button type="button" role="tab" id="tab-overview" aria-selected="true" tabindex="0">
+            Overview &amp; Diffs <span id="count-diffs" class="tab-count" hidden></span>
+          </button>
+          <button type="button" role="tab" id="tab-breakages" aria-selected="false" tabindex="-1">
+            Breakages <span id="count-breakages" class="tab-count" hidden></span>
+          </button>
+          <button type="button" role="tab" id="tab-ablation" aria-selected="false" tabindex="-1">
+            Prompt Ablation <span id="count-ablation" class="tab-count" hidden></span>
+          </button>
+        </div>
+
+        <div class="tab-panels">
+          <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0">
+            <div class="panel-inner">
+              <div id="overview-empty" class="inline-empty">
+                <p>No upgrade check has been run yet. Compare baseline vs. candidate outputs to inspect per-case diffs and get a <strong>SHIP / HOLD</strong> verdict.</p>
+                <button type="button" id="btn-overview-run" class="btn btn-primary btn-sm">Run Upgrade Check</button>
+              </div>
+
+              <div id="overview-content" hidden>
+                <div class="panel-toolbar">
+                  <div class="filter-group" role="group" aria-label="Filter cases">
+                    <button type="button" class="filter-pill is-active" data-filter="all">All</button>
+                    <button type="button" class="filter-pill" data-filter="regressed">Regressed</button>
+                    <button type="button" class="filter-pill" data-filter="changed">Changed</button>
+                  </div>
+                  <span id="kpi-mcnemar" class="toolbar-meta"></span>
+                </div>
+
+                <div tabindex="0" role="region" aria-labelledby="diffs-caption" class="table-wrapper">
+                  <table class="data-table diffs-table">
+                    <caption id="diffs-caption" class="sr-only">Per-case baseline vs. candidate comparison</caption>
+                    <thead>
+                      <tr>
+                        <th>Case</th>
+                        <th>Group</th>
+                        <th>Pass Rate</th>
+                        <th>Output Diff</th>
+                        <th>Status</th>
+                        <th>Violations</th>
+                      </tr>
+                    </thead>
+                    <tbody id="diffs-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-breakages" aria-labelledby="tab-breakages" hidden="until-found">
+            <div class="panel-inner">
+              <div id="breakages-empty" class="inline-empty">
+                <p>No upgrade check has been run yet. Run an upgrade check to detect JSON schema and tool-call regressions.</p>
+                <button type="button" id="btn-breakages-run" class="btn btn-primary btn-sm">Run Upgrade Check</button>
+              </div>
+
+              <div id="breakages-content" class="stack-lg" hidden>
+                <div>
+                  <h3 class="section-heading">Schema Breakages</h3>
+                  <div tabindex="0" role="region" aria-labelledby="schema-caption" class="table-wrapper">
+                    <table class="data-table schema-table">
+                      <caption id="schema-caption" class="sr-only">JSON validity and contract regressions</caption>
+                      <thead>
+                        <tr>
+                          <th>Case</th>
+                          <th>Valid JSON Rate</th>
+                          <th>New Schema Violations</th>
+                        </tr>
+                      </thead>
+                      <tbody id="schema-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div>
+                  <h3 class="section-heading">Tool-Call Breakages</h3>
+                  <div tabindex="0" role="region" aria-labelledby="tool-caption" class="table-wrapper">
+                    <table class="data-table tool-table">
+                      <caption id="tool-caption" class="sr-only">Dropped, missing required, or forbidden tool invocations</caption>
+                      <thead>
+                        <tr>
+                          <th>Case</th>
+                          <th>Dropped Tools</th>
+                          <th>Missing Required</th>
+                          <th>Forbidden Called</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tool-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-ablation" aria-labelledby="tab-ablation" hidden="until-found">
+            <div class="panel-inner">
+              <div id="ablation-status-banner" class="run-status-banner" hidden aria-live="polite">
+                <div class="run-status-main">
+                  <span id="ablation-mode-badge" class="mode-badge mode-badge-demo">Simulated demo · Completed</span>
+                  <span id="ablation-timestamp" class="run-status-time"></span>
+                </div>
+                <button type="button" id="btn-rerun-ablate" class="btn btn-secondary btn-sm">Re-run Prompt Ablation</button>
+              </div>
+
+              <div id="ablation-summary-row" class="panel-toolbar" hidden>
+                <p id="ablation-summary" class="toolbar-summary"></p>
+              </div>
+
+              <div id="ablation-empty" class="inline-empty">
+                <p>No prompt ablation has been run yet. Drop one instruction line at a time from the candidate system prompt to find critical rules vs. dead tokens (max 120 calls).</p>
+                <button type="button" id="btn-run-ablate" class="btn btn-primary btn-sm">Run Prompt Ablation</button>
+              </div>
+
+              <div id="ablation-table-wrap" tabindex="0" role="region" aria-labelledby="ablation-caption" class="table-wrapper" hidden>
+                <table class="data-table ablation-table">
+                  <caption id="ablation-caption" class="sr-only">Leave-one-out prompt clause impact</caption>
+                  <thead>
+                    <tr id="ablation-thead-row">
+                      <th>Clause</th>
+                      <th>Impact</th>
+                      <th>Δ Pass</th>
+                      <th>~Tok</th>
+                      <th>Instruction Text</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ablation-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="setup-drawer" class="drawer" closedby="any" aria-labelledby="drawer-title">
+    <div class="drawer-sheet">
+      <header class="drawer-header">
+        <div>
+          <h2 id="drawer-title">Configure Run</h2>
+          <p class="drawer-subtitle">Models, system prompts, and evaluation cases</p>
+        </div>
+        <button type="button" id="btn-close-drawer" class="icon-btn" aria-label="Close configuration" autofocus>✕</button>
+      </header>
+
+      <div class="drawer-tabs" role="tablist" aria-label="Configuration sections">
+        <button type="button" role="tab" id="dtab-models" aria-selected="true" tabindex="0">Models &amp; Mode</button>
+        <button type="button" role="tab" id="dtab-prompts" aria-selected="false" tabindex="-1">System Prompts</button>
+        <button type="button" role="tab" id="dtab-cases" aria-selected="false" tabindex="-1">Cases JSON</button>
       </div>
 
-      <div class="tab-panels">
-        <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0">
-          <div class="panel-inner">
-            <p id="recommendation-banner" class="banner">Run an upgrade check to compute the statistical SHIP / HOLD gate.</p>
-            <div tabindex="0" role="region" aria-labelledby="diffs-caption" class="table-wrapper">
-              <table class="data-table diffs-table">
-                <caption id="diffs-caption">Per-case baseline vs. candidate comparison</caption>
-                <thead>
-                  <tr>
-                    <th>Case</th>
-                    <th>Group</th>
-                    <th>Pass Rate</th>
-                    <th>Output</th>
-                    <th>Direction</th>
-                    <th>Violations</th>
-                  </tr>
-                </thead>
-                <tbody id="diffs-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
+      <div class="drawer-body">
+        <div role="tabpanel" id="dpanel-models" aria-labelledby="dtab-models" tabindex="0" class="drawer-section">
+          <label class="field">
+            <span>Execution Mode</span>
+            <select id="mode-select">
+              <option value="vertex_gemini" selected>Vertex AI Gemini (Live)</option>
+              <option value="mock">Simulated demo (Mock)</option>
+            </select>
+          </label>
 
-        <div role="tabpanel" id="panel-breakages" aria-labelledby="tab-breakages" hidden="until-found">
-          <div class="panel-inner">
-            <h3>Schema Breakages</h3>
-            <div tabindex="0" role="region" aria-labelledby="schema-caption" class="table-wrapper">
-              <table class="data-table schema-table">
-                <caption id="schema-caption">JSON validity and contract regressions</caption>
-                <thead>
-                  <tr>
-                    <th>Case</th>
-                    <th>Valid JSON Rate</th>
-                    <th>New Schema Violations</th>
-                  </tr>
-                </thead>
-                <tbody id="schema-tbody"></tbody>
-              </table>
-            </div>
-
-            <h3>Tool-Call Breakages</h3>
-            <div tabindex="0" role="region" aria-labelledby="tool-caption" class="table-wrapper">
-              <table class="data-table tool-table">
-                <caption id="tool-caption">Dropped, missing required, or forbidden tool invocations</caption>
-                <thead>
-                  <tr>
-                    <th>Case</th>
-                    <th>Dropped Tools</th>
-                    <th>Missing Required</th>
-                    <th>Forbidden Called</th>
-                  </tr>
-                </thead>
-                <tbody id="tool-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div role="tabpanel" id="panel-ablation" aria-labelledby="tab-ablation" hidden="until-found">
-          <div class="panel-inner">
-            <p id="ablation-summary" class="banner">Click "Run Prompt Ablation Heatmap" to measure which clauses drive pass rate vs. dead tokens.</p>
-            <div tabindex="0" role="region" aria-labelledby="ablation-caption" class="table-wrapper">
-              <table class="data-table ablation-table">
-                <caption id="ablation-caption">Leave-one-out prompt clause impact</caption>
-                <thead>
-                  <tr id="ablation-thead-row">
-                    <th>Clause</th>
-                    <th>Impact</th>
-                    <th>Δ Pass</th>
-                    <th>~Tok</th>
-                    <th>Instruction Text</th>
-                  </tr>
-                </thead>
-                <tbody id="ablation-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div role="tabpanel" id="panel-cases" aria-labelledby="tab-cases" hidden="until-found">
-          <div class="panel-inner">
+          <div class="field-pair">
             <label class="field">
-              <span>Editable EvalCase Suite (JSON array)</span>
-              <textarea id="cases-json" rows="16" spellcheck="false"></textarea>
+              <span>Baseline Model</span>
+              <select id="baseline-model">
+                <option value="">Select a model…</option>
+                <optgroup label="Gemini 4">
+                  <option value="gemini-4-carbon">gemini-4-carbon</option>
+                  <option value="gemini-4-neon">gemini-4-neon</option>
+                  <option value="gemini-helium">gemini-helium</option>
+                </optgroup>
+                <optgroup label="Gemini 3">
+                  <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                </optgroup>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Candidate Model</span>
+              <select id="candidate-model">
+                <option value="">Select a model…</option>
+                <optgroup label="Gemini 4">
+                  <option value="gemini-4-carbon">gemini-4-carbon</option>
+                  <option value="gemini-4-neon">gemini-4-neon</option>
+                  <option value="gemini-helium">gemini-helium</option>
+                </optgroup>
+                <optgroup label="Gemini 3">
+                  <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                </optgroup>
+              </select>
+            </label>
+          </div>
+
+          <div class="field-pair">
+            <label class="field">
+              <span>Runs per Case</span>
+              <select id="repeats-input">
+                <option value="1" selected>1 run (fastest)</option>
+                <option value="2">2 runs (catch flakiness)</option>
+                <option value="3">3 runs</option>
+                <option value="4">4 runs</option>
+                <option value="5">5 runs</option>
+              </select>
+              <small class="field-hint">Re-runs each case on both models to catch flaky outputs (more runs = more API calls).</small>
+            </label>
+
+            <label id="project-field" class="field">
+              <span>GCP Project ID</span>
+              <input type="text" id="project-input" placeholder="e.g. my-gcp-project-id" required>
+              <small class="field-hint">Google Cloud project used to run and bill Vertex AI calls.</small>
             </label>
           </div>
         </div>
+
+        <div role="tabpanel" id="dpanel-prompts" aria-labelledby="dtab-prompts" hidden class="drawer-section">
+          <div class="section-action-bar">
+            <span class="section-action-note">Compare current vs. candidate instructions</span>
+            <button type="button" id="btn-insert-sample-prompts" class="btn btn-secondary btn-xs">+ Sample prompts</button>
+          </div>
+          <label class="field">
+            <span class="field-label-row">
+              <span>Baseline System Prompt</span>
+              <span id="baseline-prompt-meta" class="field-meta"></span>
+            </span>
+            <textarea id="baseline-prompt" rows="7" placeholder="Enter your current production system prompt..."></textarea>
+          </label>
+
+          <label class="field">
+            <span class="field-label-row">
+              <span>Candidate System Prompt</span>
+              <span id="candidate-prompt-meta" class="field-meta"></span>
+            </span>
+            <textarea id="candidate-prompt" rows="7" placeholder="Enter the system prompt to test on the candidate model..."></textarea>
+          </label>
+
+          <p class="field-hint">
+            Optional for Upgrade Check — if left blank, the model falls back to <code>"Respond concisely and accurately."</code> (a Candidate prompt is required for Prompt Ablation).
+          </p>
+        </div>
+
+        <div role="tabpanel" id="dpanel-cases" aria-labelledby="dtab-cases" hidden class="drawer-section">
+          <div class="section-action-bar">
+            <span id="cases-status" class="field-meta"></span>
+            <button type="button" id="btn-insert-sample-case" class="btn btn-secondary btn-xs">+ Sample case</button>
+          </div>
+          <label class="field">
+            <span>EvalCase Suite (JSON array)</span>
+            <textarea id="cases-json" rows="20" spellcheck="false" placeholder='[{"case_id": "case-001", "group_id": "core", "prompt": "..."}]'></textarea>
+          </label>
+        </div>
       </div>
-    </section>
-  </main>
+
+      <footer class="drawer-footer">
+        <button type="button" id="btn-drawer-done" class="btn btn-primary">Save Setup</button>
+      </footer>
+    </div>
+  </dialog>
 
   <script type="module" src="/app.js"></script>
 </body>

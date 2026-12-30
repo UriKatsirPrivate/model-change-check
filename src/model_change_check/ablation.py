@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from typing import Any
 
-from evallab import EvalCase, TargetExecutor, evaluate_record, run_suite
+from evallab import EvalCase, EvalRecord, TargetExecutor, evaluate_record, run_suite
 
-from model_change_check.inspector import build_executor
+from model_change_check.inspector import ProgressHook, build_executor
 from model_change_check.schemas import (
     AblationClauseResult,
     AblationReport,
@@ -36,8 +37,20 @@ def _estimate_tokens(text: str) -> int:
     return max(1, round(len(text) / 4))
 
 
-def _pass_map(cases: list[EvalCase], executor: TargetExecutor, max_workers: int) -> dict[str, float]:
-    records = run_suite(cases, executor, repeats=1, max_workers=max_workers)
+def _pass_map(
+    cases: list[EvalCase],
+    executor: TargetExecutor,
+    max_workers: int,
+    *,
+    on_case_done: Callable[[EvalRecord], None] | None = None,
+) -> dict[str, float]:
+    records = run_suite(
+        cases,
+        executor,
+        repeats=1,
+        max_workers=max_workers,
+        on_progress=(lambda _done, _tot, rec: on_case_done(rec)) if on_case_done else None,
+    )
     out: dict[str, float] = {}
     for rec in records:
         inv = evaluate_record(rec)
@@ -81,6 +94,7 @@ def run_ablation(
     request: AblationRequest,
     *,
     executor_factory: ExecutorFactory | None = None,
+    on_event: ProgressHook | None = None,
 ) -> AblationReport:
     """Measure each system-prompt clause's marginal impact via leave-one-out ablation."""
     clauses = split_prompt_clauses(request.target.system_instruction)
@@ -95,6 +109,14 @@ def run_ablation(
             f"(need at least {2 * n_cases} calls for full prompt + 1 ablation)."
         )
 
+    evaluated_clauses = clauses[:max_variants]
+    planned_total_calls = n_cases * (1 + len(evaluated_clauses))
+    completed_calls = 0
+
+    def _emit(payload: dict[str, Any]) -> None:
+        if on_event is not None:
+            on_event(payload)
+
     def _make_exec(spec: TargetSpec, removed: str | None) -> TargetExecutor:
         if executor_factory is not None:
             return executor_factory(spec)
@@ -107,26 +129,97 @@ def run_ablation(
             location=request.location,
         )
 
+    _emit(
+        {
+            "type": "progress",
+            "stage": "full_prompt",
+            "clause_id": "FULL",
+            "clause_index": 0,
+            "total_clauses": len(evaluated_clauses),
+            "clause_text": "Full system prompt",
+            "case_id": "",
+            "completed": 0,
+            "total": planned_total_calls,
+        }
+    )
+
+    def _on_full_case(rec: EvalRecord) -> None:
+        nonlocal completed_calls
+        completed_calls += 1
+        _emit(
+            {
+                "type": "progress",
+                "stage": "full_prompt",
+                "clause_id": "FULL",
+                "clause_index": 0,
+                "total_clauses": len(evaluated_clauses),
+                "clause_text": "Full system prompt",
+                "case_id": rec.case_id,
+                "completed": completed_calls,
+                "total": planned_total_calls,
+            }
+        )
+
     full_scores = _pass_map(
         request.cases,
         _make_exec(request.target, None),
         request.max_workers,
+        on_case_done=_on_full_case,
     )
     full_rate = sum(full_scores.values()) / n_cases
     total_calls = n_cases
 
-    evaluated_clauses = clauses[:max_variants]
     results: list[AblationClauseResult] = []
     dead_count = 0
     dead_tokens = 0
 
     for idx, clause in enumerate(evaluated_clauses, start=1):
+        cid = f"C{idx:02d}"
+        preview = clause if len(clause) <= 72 else clause[:69] + "…"
+        _emit(
+            {
+                "type": "progress",
+                "stage": "clause",
+                "clause_id": cid,
+                "clause_index": idx,
+                "total_clauses": len(evaluated_clauses),
+                "clause_text": preview,
+                "case_id": "",
+                "completed": completed_calls,
+                "total": planned_total_calls,
+            }
+        )
         ablated_prompt = "\n".join(c for i, c in enumerate(clauses) if i != idx - 1)
         ablated_spec = request.target.model_copy(update={"system_instruction": ablated_prompt})
+
+        def _on_clause_case(
+            rec: EvalRecord,
+            *,
+            _cid: str = cid,
+            _idx: int = idx,
+            _preview: str = preview,
+        ) -> None:
+            nonlocal completed_calls
+            completed_calls += 1
+            _emit(
+                {
+                    "type": "progress",
+                    "stage": "clause",
+                    "clause_id": _cid,
+                    "clause_index": _idx,
+                    "total_clauses": len(evaluated_clauses),
+                    "clause_text": _preview,
+                    "case_id": rec.case_id,
+                    "completed": completed_calls,
+                    "total": planned_total_calls,
+                }
+            )
+
         ablated_scores = _pass_map(
             request.cases,
             _make_exec(ablated_spec, clause),
             request.max_workers,
+            on_case_done=_on_clause_case,
         )
         total_calls += n_cases
 
