@@ -14,9 +14,19 @@ if [[ -z "${PROJECT_ID}" ]]; then
   exit 1
 fi
 
+if [[ ! "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+  echo "Invalid GCP PROJECT_ID: ${PROJECT_ID}" >&2
+  exit 1
+fi
+
+# Use '@' as gcloud's --set-env-vars delimiter so comma-separated MCC_ALLOWED_HOSTS cannot collide/inject.
 ENV_VARS="GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
 if [[ -n "${MCC_ALLOWED_HOSTS:-}" ]]; then
-  ENV_VARS="${ENV_VARS},MCC_ALLOWED_HOSTS=${MCC_ALLOWED_HOSTS}"
+  if [[ "${MCC_ALLOWED_HOSTS}" == *"@"* || "${MCC_ALLOWED_HOSTS}" == *"="* ]]; then
+    echo "Invalid MCC_ALLOWED_HOSTS value (must not contain '@' or '=')." >&2
+    exit 1
+  fi
+  ENV_VARS="${ENV_VARS}@MCC_ALLOWED_HOSTS=${MCC_ALLOWED_HOSTS}"
 fi
 
 echo "Deploying ${SERVICE_NAME} to Cloud Run (${PROJECT_ID} / ${REGION}) with IAM/IAP edge auth..."
@@ -31,5 +41,5 @@ gcloud run deploy "${SERVICE_NAME}" \
   --memory 1Gi \
   --concurrency "${CONCURRENCY}" \
   --max-instances "${MAX_INSTANCES}" \
-  --set-env-vars "${ENV_VARS}" \
+  --set-env-vars "^@^${ENV_VARS}" \
   --no-allow-unauthenticated

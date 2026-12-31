@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from model_change_check.api import create_app, verify_api_key
+from model_change_check.api import (
+    _SlidingWindowRateLimiter,
+    _enqueue_evicting,
+    create_app,
+    verify_api_key,
+)
+from model_change_check.inspector import RequestConfigError
 from model_change_check.schemas import TargetSpec
 from conftest import StubTargetExecutor, make_inspect_request
 
@@ -92,16 +100,27 @@ def test_inspect_sync_and_stream_ship_and_hold(monkeypatch: pytest.MonkeyPatch) 
     assert ship_events[-1]["report"]["gate"]["verdict"] == "SHIP"
 
 
-def test_inspect_sync_maps_value_error_to_400(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inspect_sync_maps_request_config_error_and_sanitizes_value_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-gcp-project")
     monkeypatch.setattr(
         "model_change_check.inspector.build_executor",
-        lambda *_, **__: (_ for _ in ()).throw(ValueError("bad executor configuration")),
+        lambda *_, **__: (_ for _ in ()).throw(RequestConfigError("bad executor configuration")),
     )
     client = TestClient(create_app())
     res = client.post("/api/inspect", json=make_inspect_request(repeats=1).model_dump())
     assert res.status_code == 400
     assert "bad executor configuration" in res.json()["detail"]
+
+    # Unexpected generic ValueError from downstream libraries must be sanitized (502, no leak)
+    monkeypatch.setattr(
+        "model_change_check.inspector.build_executor",
+        lambda *_, **__: (_ for _ in ()).throw(ValueError("INTERNAL_LIB_VALUE_LEAK_999")),
+    )
+    res2 = client.post("/api/inspect", json=make_inspect_request(repeats=1).model_dump())
+    assert res2.status_code == 502
+    assert "INTERNAL_LIB_VALUE_LEAK_999" not in res2.text
 
 
 def test_optional_and_required_api_key_guard(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,6 +249,29 @@ def test_dns_rebinding_host_and_cross_origin_rejected(monkeypatch: pytest.Monkey
     )
     assert bad_origin.status_code == 403
 
+    # Cross-scheme Origin (http against effective https under Cloud Run) rejected with 403
+    monkeypatch.setenv("K_SERVICE", "model-change-check")
+    monkeypatch.setenv("MCC_ALLOWED_HOSTS", "testserver")
+    https_client = TestClient(create_app())
+    cross_scheme = https_client.post(
+        "/api/inspect",
+        json=payload,
+        headers={"Origin": "http://testserver", "X-Forwarded-Proto": "https"},
+    )
+    assert cross_scheme.status_code == 403
+
+    # Same-origin https POST passes Origin check
+    monkeypatch.setattr(
+        "model_change_check.inspector.build_executor",
+        lambda spec, **_: StubTargetExecutor(spec.model),
+    )
+    same_origin = https_client.post(
+        "/api/inspect",
+        json=payload,
+        headers={"Origin": "https://testserver", "X-Forwarded-Proto": "https"},
+    )
+    assert same_origin.status_code == 200
+
 
 def test_rate_limit_and_sanitized_upstream_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-gcp-project")
@@ -258,3 +300,107 @@ def test_rate_limit_and_sanitized_upstream_errors(monkeypatch: pytest.MonkeyPatc
     r3 = client.post("/api/inspect", json=payload)
     assert r3.status_code == 429
     assert r3.headers.get("retry-after") == "60"
+
+
+def test_allowed_projects_multi_and_unconfigured_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MCC_ALLOWED_PROJECTS", "proj-alpha-1,proj-beta-2")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "proj-alpha-1")
+    monkeypatch.setattr(
+        "model_change_check.inspector.build_executor",
+        lambda spec, **_: StubTargetExecutor(spec.model),
+    )
+    client = TestClient(create_app())
+
+    cfg = client.get("/api/config").json()
+    assert cfg["project_locked"] is False
+    assert cfg["allowed_projects"] == ["proj-alpha-1", "proj-beta-2"]
+
+    payload = make_inspect_request(repeats=1).model_dump()
+    payload["project"] = "proj-beta-2"
+    assert client.post("/api/inspect", json=payload).status_code == 200
+
+    payload["project"] = "proj-gamma-3"
+    assert client.post("/api/inspect", json=payload).status_code == 403
+
+    # Unconfigured project returns 503
+    monkeypatch.delenv("MCC_ALLOWED_PROJECTS")
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT")
+    monkeypatch.setattr("model_change_check.api.detect_default_project", lambda: None)
+    unconfigured_client = TestClient(create_app())
+    payload["project"] = None
+    assert unconfigured_client.post("/api/inspect", json=payload).status_code == 503
+
+
+def test_timeout_holds_semaphore_until_worker_thread_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-gcp-project")
+    monkeypatch.setenv("MCC_MAX_CONCURRENT_INSPECTIONS", "1")
+    monkeypatch.setenv("MCC_INSPECT_TIMEOUT_SEC", "5")
+    # Force a very short timeout via module-level helper patch so test finishes in <0.5s
+    monkeypatch.setattr(
+        "model_change_check.api._parse_positive_int_env",
+        lambda name, default, **kw: 1
+        if name == "MCC_MAX_CONCURRENT_INSPECTIONS"
+        else (100 if name == "MCC_RATE_LIMIT_PER_MIN" else 0.05),
+    )
+
+    entered = threading.Event()
+    release_thread = threading.Event()
+
+    def _blocking_run(req: object, **_: object) -> object:
+        entered.set()
+        release_thread.wait(timeout=5.0)
+        raise RuntimeError("unblocked after timeout")
+
+    monkeypatch.setattr("model_change_check.api.run_upgrade_check", _blocking_run)
+    payload = make_inspect_request(repeats=1).model_dump()
+
+    with TestClient(create_app()) as client:
+        # First call times out with 504 while worker thread is still blocked
+        r1 = client.post("/api/inspect", json=payload)
+        assert r1.status_code == 504
+        assert entered.is_set()
+
+        # Slot must STILL be held while background thread is running -> 429 Retry-After: 5
+        r2 = client.post("/api/inspect", json=payload)
+        assert r2.status_code == 429
+        assert r2.headers.get("retry-after") == "5"
+
+        # Unblock worker thread, wait briefly for cleanup, then next request succeeds
+        release_thread.set()
+        monkeypatch.setattr(
+            "model_change_check.api.run_upgrade_check",
+            lambda req, **_: __import__(
+                "model_change_check.inspector", fromlist=["run_upgrade_check"]
+            ).run_upgrade_check(
+                req,
+                baseline_executor=StubTargetExecutor(req.baseline.model),
+                candidate_executor=StubTargetExecutor(req.candidate.model),
+            ),
+        )
+        # Allow event loop to process thread-side call_soon_threadsafe release
+        r3 = None
+        for _ in range(50):
+            r3 = client.post("/api/inspect", json=payload)
+            if r3.status_code == 200:
+                break
+        assert r3 is not None and r3.status_code == 200
+
+
+def test_sse_queue_eviction_and_rate_limiter_lru() -> None:
+    q: asyncio.Queue[dict | None] = asyncio.Queue(maxsize=2)
+    _enqueue_evicting(q, {"type": "progress", "completed": 1})
+    _enqueue_evicting(q, {"type": "progress", "completed": 2})
+    # Queue is full; terminal event must evict oldest without blocking
+    _enqueue_evicting(q, {"type": "complete"})
+    items = [q.get_nowait(), q.get_nowait()]
+    assert items == [{"type": "progress", "completed": 2}, {"type": "complete"}]
+
+    limiter = _SlidingWindowRateLimiter(max_requests=2, window_seconds=60.0, max_keys=2)
+    assert limiter.allow("a") is True
+    assert limiter.allow("b") is True
+    assert limiter.allow("a") is True  # promotes 'a' as MRU, 'b' is LRU
+    assert limiter.allow("a") is False  # 'a' hit cap
+    assert limiter.allow("c") is True  # evicts LRU 'b', keeps 'a'
+    assert limiter.allow("a") is False  # 'a' still tracked and capped

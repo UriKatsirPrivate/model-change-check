@@ -440,7 +440,7 @@ function getReadiness() {
 }
 
 function getClampedRepeats() {
-  return Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 1));
+  return Math.max(1, Math.min(5, Math.trunc(Number(els.repeatsInput.value)) || 1));
 }
 
 function getConfigSignature(gateCfg = buildGateConfig()) {
@@ -869,9 +869,13 @@ function restoreVerdictPill() {
 }
 
 async function readSseStream(res, onMessage) {
+  if (!res.body) {
+    throw new Error("Response body stream unavailable.");
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let streamFinished = false;
 
   const processChunk = (chunk) => {
     const line = chunk.trim();
@@ -882,7 +886,10 @@ async function readSseStream(res, onMessage) {
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        streamFinished = true;
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
       const chunks = buffer.split("\n\n");
       buffer = chunks.pop() || "";
@@ -895,6 +902,9 @@ async function readSseStream(res, onMessage) {
       if (chunk.trim()) processChunk(chunk);
     }
   } finally {
+    if (!streamFinished) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }

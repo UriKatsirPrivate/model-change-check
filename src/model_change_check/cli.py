@@ -57,12 +57,16 @@ def _load_structured(path: Path) -> dict[str, Any]:
 def _write_text(path: Path, content: str) -> None:
     resolved = path.resolve()
     resolved.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(resolved, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(resolved, flags, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-    finally:
-        os.chmod(resolved, 0o600)
+        os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fh:
+        fh.write(content)
 
 
 @app.command()

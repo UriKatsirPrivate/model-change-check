@@ -112,6 +112,47 @@ def test_run_upgrade_check_honors_cancel_event() -> None:
         )
 
 
+def test_mid_run_cancellation_stops_before_candidate_and_suppresses_events() -> None:
+    req = make_inspect_request(repeats=1).model_copy(update={"max_workers": 1})
+    cancel = threading.Event()
+    candidate_calls = 0
+    seen_events: list[dict] = []
+
+    class _CountingCand(StubTargetExecutor):
+        def execute(self, case, *, run_index: int = 0):
+            nonlocal candidate_calls
+            candidate_calls += 1
+            return super().execute(case, run_index=run_index)
+
+    def _on_event(ev: dict) -> None:
+        seen_events.append(ev)
+        if ev["completed"] == 1:
+            cancel.set()
+
+    with pytest.raises(InspectionCancelledError):
+        run_upgrade_check(
+            req,
+            baseline_executor=StubTargetExecutor(req.baseline.model),
+            candidate_executor=_CountingCand(req.candidate.model),
+            on_event=_on_event,
+            cancel_event=cancel,
+        )
+    assert candidate_calls == 0
+    assert len(seen_events) == 1
+
+
+def test_progress_counts_strictly_monotonic_under_concurrent_workers() -> None:
+    req = make_inspect_request(repeats=2).model_copy(update={"max_workers": 4})
+    completed_seq: list[int] = []
+    run_upgrade_check(
+        req,
+        baseline_executor=StubTargetExecutor(req.baseline.model),
+        candidate_executor=StubTargetExecutor(req.candidate.model),
+        on_event=lambda ev: completed_seq.append(ev["completed"]),
+    )
+    assert completed_seq == list(range(1, len(req.cases) * req.repeats * 2 + 1))
+
+
 def test_latency_cost_deltas_and_edge_cases() -> None:
     req = make_inspect_request(repeats=2)
     base_exec = StubTargetExecutor(req.baseline.model, latency_ms=100.0, cost_usd=0.0)

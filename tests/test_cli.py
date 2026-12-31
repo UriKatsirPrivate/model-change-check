@@ -117,6 +117,39 @@ def test_cli_json_write_error_and_non_mapping_yaml_exit_2(
     assert "Error writing JSON report" in r_dir.output
 
 
+def test_cli_missing_oversized_empty_and_bad_override_exit_2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Missing suite file
+    r_missing = runner.invoke(app, ["inspect", str(tmp_path / "missing.json")])
+    assert r_missing.exit_code == 2
+
+    # Oversized suite file
+    big_file = tmp_path / "big.json"
+    big_file.write_text('{"x":"' + "a" * 200 + '"}', encoding="utf-8")
+    monkeypatch.setattr("model_change_check.cli.MAX_SUITE_FILE_BYTES", 50)
+    r_big = runner.invoke(app, ["inspect", str(big_file)])
+    assert r_big.exit_code == 2
+    assert "maximum allowed size" in r_big.output
+    monkeypatch.setattr("model_change_check.cli.MAX_SUITE_FILE_BYTES", 5 * 1024 * 1024)
+
+    # Empty YAML file -> fails InspectRequest validation with exit 2
+    empty_yaml = tmp_path / "empty.yaml"
+    empty_yaml.write_text("", encoding="utf-8")
+    r_empty = runner.invoke(app, ["inspect", str(empty_yaml)])
+    assert r_empty.exit_code == 2
+
+    # --baseline-model against suite missing baseline mapping fails clearly with exit 2
+    no_base = tmp_path / "no_base.json"
+    no_base.write_text("{}", encoding="utf-8")
+    r_override = runner.invoke(
+        app, ["inspect", str(no_base), "--baseline-model", "gemini-helium"]
+    )
+    assert r_override.exit_code == 2
+    assert "--baseline-model requires" in r_override.output
+
+
 def test_markdown_report_escapes_untrusted_violations() -> None:
     req = make_inspect_request(repeats=1).model_copy(
         update={"suite_name": "suite | [evil](https://evil.example)\n<img src=x>"}

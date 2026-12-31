@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 import hmac
 from importlib.metadata import PackageNotFoundError, version as pkg_version
 import json
@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -22,10 +22,16 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from model_change_check.inspector import InspectionCancelledError, run_upgrade_check
+from model_change_check.inspector import (
+    InspectionCancelledError,
+    RequestConfigError,
+    run_upgrade_check,
+)
 from model_change_check.schemas import (
     GCP_PROJECT_ID_RE,
     PUBLIC_ALLOWED_MODELS,
+    ConfigResponse,
+    HealthResponse,
     InspectRequest,
     UpgradeReport,
     normalize_model_id,
@@ -33,7 +39,7 @@ from model_change_check.schemas import (
 
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 MAX_BODY_BYTES = 512 * 1024  # 512 KiB hard cap on HTTP request bodies
-SSE_QUEUE_MAXSIZE = 256
+SSE_QUEUE_MAXSIZE = 600  # Exceeds max 500 progress events + terminal event + sentinel
 
 try:
     APP_VERSION = pkg_version("model-change-check")
@@ -176,13 +182,13 @@ def _client_key(request: Request) -> str:
 
 
 class _SlidingWindowRateLimiter:
-    """Bounded in-memory sliding-window rate limiter per client key."""
+    """Bounded in-memory sliding-window rate limiter with O(1) LRU eviction."""
 
     def __init__(self, max_requests: int, window_seconds: float = 60.0, max_keys: int = 1024) -> None:
         self._max_requests = max_requests
         self._window = window_seconds
         self._max_keys = max_keys
-        self._hits: dict[str, deque[float]] = {}
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
@@ -191,10 +197,12 @@ class _SlidingWindowRateLimiter:
         with self._lock:
             bucket = self._hits.get(key)
             if bucket is None:
-                if len(self._hits) >= self._max_keys:
-                    self._evict_stale(cutoff)
+                while len(self._hits) >= self._max_keys:
+                    self._hits.popitem(last=False)
                 bucket = deque()
                 self._hits[key] = bucket
+            else:
+                self._hits.move_to_end(key)
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
             if len(bucket) >= self._max_requests:
@@ -202,13 +210,54 @@ class _SlidingWindowRateLimiter:
             bucket.append(now)
             return True
 
-    def _evict_stale(self, cutoff: float) -> None:
-        stale = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
-        for k in stale:
-            del self._hits[k]
-        if len(self._hits) >= self._max_keys:
-            oldest_key = next(iter(self._hits))
-            del self._hits[oldest_key]
+
+def _enqueue_evicting(
+    queue: asyncio.Queue[dict[str, Any] | None], item: dict[str, Any] | None
+) -> None:
+    """Non-blocking put that evicts the oldest queued progress item if full."""
+    try:
+        queue.put_nowait(item)
+        return
+    except asyncio.QueueFull:
+        pass
+    try:
+        queue.get_nowait()
+    except asyncio.QueueEmpty:
+        pass
+    try:
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        pass
+
+
+def _log_worker_task_result(task: asyncio.Task[Any]) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Unhandled SSE worker task exception: %s", type(exc).__name__)
+
+
+def _effective_request_scheme(request: Request) -> str:
+    if os.environ.get("K_SERVICE"):
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        if forwarded in {"http", "https"}:
+            return forwarded
+    return request.url.scheme.lower()
+
+
+def _is_same_origin(origin: str, request: Request) -> bool:
+    parsed = urlparse(origin)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return False
+    req_host = (request.headers.get("host") or "").strip().lower()
+    if not req_host or parsed.netloc.lower() != req_host:
+        return False
+    return parsed.scheme.lower() == _effective_request_scheme(request)
 
 
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
@@ -265,17 +314,14 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def enforce_origin_and_security_headers(request: Request, call_next: Any) -> Response:
-        # Reject cross-origin browser POST requests to /api/* (defense in depth against CSRF/DNS rebinding).
+        # Reject cross-origin / cross-scheme browser POST requests to /api/*.
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
             origin = request.headers.get("origin")
-            if origin:
-                origin_host = urlparse(origin).netloc.lower()
-                req_host = (request.headers.get("host") or "").lower()
-                if not origin_host or origin_host != req_host:
-                    return JSONResponse(
-                        status_code=403,
-                        content={"detail": "Cross-origin API requests are forbidden."},
-                    )
+            if origin and not _is_same_origin(origin, request):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-origin API requests are forbidden."},
+                )
 
         response: Response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -319,19 +365,63 @@ def create_app() -> FastAPI:
             )
         await concurrency_sem.acquire()
 
-    @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "service": "model-change-check"}
+    def _bind_thread_slot(
+        loop: asyncio.AbstractEventLoop,
+        fn: Callable[[], UpgradeReport],
+    ) -> tuple[Callable[[], UpgradeReport], Callable[[], None]]:
+        """Hold concurrency_sem until the worker OS thread actually exits."""
+        state_lock = threading.Lock()
+        thread_started = False
+        thread_finished = False
+        coro_exited = False
+        slot_released = False
 
-    @app.get("/api/config")
-    def get_config(_: None = Depends(verify_api_key)) -> dict[str, Any]:
+        def _wrapped() -> UpgradeReport:
+            nonlocal thread_started, thread_finished, slot_released
+            with state_lock:
+                thread_started = True
+            try:
+                return fn()
+            finally:
+                should_release = False
+                with state_lock:
+                    thread_finished = True
+                    if coro_exited and not slot_released:
+                        slot_released = True
+                        should_release = True
+                if should_release and not loop.is_closed():
+                    try:
+                        loop.call_soon_threadsafe(concurrency_sem.release)
+                    except RuntimeError:
+                        pass
+
+        def _on_coro_finally() -> None:
+            nonlocal coro_exited, slot_released
+            should_release = False
+            with state_lock:
+                coro_exited = True
+                if (not thread_started or thread_finished) and not slot_released:
+                    slot_released = True
+                    should_release = True
+            if should_release:
+                concurrency_sem.release()
+
+        return _wrapped, _on_coro_finally
+
+    @app.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        return HealthResponse()
+
+    @app.get("/api/config", response_model=ConfigResponse)
+    def get_config(_: None = Depends(verify_api_key)) -> ConfigResponse:
         allowed_projects = get_allowed_projects()
         default_project = detect_default_project()
-        return {
-            "project_locked": len(allowed_projects) <= 1,
-            "project_configured": bool(default_project or allowed_projects),
-            "allowed_models": sorted(get_allowed_models()),
-        }
+        return ConfigResponse(
+            project_locked=len(allowed_projects) <= 1,
+            project_configured=bool(default_project or allowed_projects),
+            allowed_models=sorted(get_allowed_models()),
+            allowed_projects=list(allowed_projects) if len(allowed_projects) > 1 else None,
+        )
 
     @app.post("/api/inspect", response_model=UpgradeReport)
     async def inspect_sync(
@@ -342,13 +432,14 @@ def create_app() -> FastAPI:
         effective_payload = _prepare_server_request(request, payload)
         await _acquire_slot()
         cancel_event = threading.Event()
+        loop = asyncio.get_running_loop()
+        run_bound, on_coro_finally = _bind_thread_slot(
+            loop,
+            lambda: run_upgrade_check(effective_payload, cancel_event=cancel_event),
+        )
         try:
             return await asyncio.wait_for(
-                asyncio.to_thread(
-                    run_upgrade_check,
-                    effective_payload,
-                    cancel_event=cancel_event,
-                ),
+                asyncio.to_thread(run_bound),
                 timeout=inspect_timeout_sec,
             )
         except TimeoutError as exc:
@@ -356,7 +447,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=504, detail="Inspection timed out.") from exc
         except InspectionCancelledError as exc:
             raise HTTPException(status_code=499, detail="Inspection cancelled.") from exc
-        except ValueError as exc:
+        except RequestConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             logger.error("Sync inspection failed: %s", type(exc).__name__)
@@ -366,7 +457,7 @@ def create_app() -> FastAPI:
             ) from exc
         finally:
             cancel_event.set()
-            concurrency_sem.release()
+            on_coro_finally()
 
     @app.post("/api/inspect/stream")
     async def inspect_stream(
@@ -379,63 +470,65 @@ def create_app() -> FastAPI:
 
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=SSE_QUEUE_MAXSIZE)
         cancel_event = threading.Event()
+        client_disconnected = threading.Event()
         loop = asyncio.get_running_loop()
 
         def _put_safe(ev: dict[str, Any]) -> None:
-            if cancel_event.is_set():
+            if cancel_event.is_set() or client_disconnected.is_set():
                 return
-            try:
-                queue.put_nowait(ev)
-            except asyncio.QueueFull:
-                pass
+            _enqueue_evicting(queue, ev)
 
         def _on_event(ev: dict[str, Any]) -> None:
-            if cancel_event.is_set() or loop.is_closed():
+            if cancel_event.is_set() or client_disconnected.is_set() or loop.is_closed():
                 return
             try:
                 loop.call_soon_threadsafe(_put_safe, ev)
             except RuntimeError:
                 pass
 
+        run_bound, on_coro_finally = _bind_thread_slot(
+            loop,
+            lambda: run_upgrade_check(
+                effective_payload,
+                on_event=_on_event,
+                cancel_event=cancel_event,
+            ),
+        )
+
         async def _worker() -> None:
             try:
                 report = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        run_upgrade_check,
-                        effective_payload,
-                        on_event=_on_event,
-                        cancel_event=cancel_event,
-                    ),
+                    asyncio.to_thread(run_bound),
                     timeout=inspect_timeout_sec,
                 )
-                if not cancel_event.is_set():
-                    await queue.put({"type": "complete", "report": report.model_dump()})
+                if not cancel_event.is_set() and not client_disconnected.is_set():
+                    _enqueue_evicting(queue, {"type": "complete", "report": report.model_dump()})
             except TimeoutError:
                 cancel_event.set()
-                await queue.put({"type": "error", "message": "Inspection timed out."})
+                if not client_disconnected.is_set():
+                    _enqueue_evicting(queue, {"type": "error", "message": "Inspection timed out."})
             except InspectionCancelledError:
                 pass
-            except ValueError as exc:
-                await queue.put({"type": "error", "message": str(exc)})
+            except RequestConfigError as exc:
+                if not client_disconnected.is_set():
+                    _enqueue_evicting(queue, {"type": "error", "message": str(exc)})
             except Exception as exc:
                 logger.error("Streaming inspection failed: %s", type(exc).__name__)
-                await queue.put(
-                    {
-                        "type": "error",
-                        "message": "Inspection failed due to an upstream or internal error.",
-                    }
-                )
+                if not client_disconnected.is_set():
+                    _enqueue_evicting(
+                        queue,
+                        {
+                            "type": "error",
+                            "message": "Inspection failed due to an upstream or internal error.",
+                        },
+                    )
             finally:
-                concurrency_sem.release()
-                try:
-                    queue.put_nowait(None)
-                except asyncio.QueueFull:
-                    await queue.put(None)
+                on_coro_finally()
+                if not client_disconnected.is_set():
+                    _enqueue_evicting(queue, None)
 
         worker_task = asyncio.create_task(_worker())
-        worker_task.add_done_callback(
-            lambda t: t.exception() if not t.cancelled() else None
-        )
+        worker_task.add_done_callback(_log_worker_task_result)
 
         async def _event_gen() -> AsyncIterator[str]:
             try:
@@ -445,6 +538,7 @@ def create_app() -> FastAPI:
                         break
                     yield f"data: {json.dumps(item)}\n\n"
             finally:
+                client_disconnected.set()
                 cancel_event.set()
                 if not worker_task.done():
                     worker_task.cancel()

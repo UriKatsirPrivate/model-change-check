@@ -15,7 +15,6 @@ ExecutionMode = Literal["vertex_gemini"]
 
 # Strict regex patterns for GCP identifiers and Gemini model names.
 GCP_PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
-VERTEX_LOCATION_RE = re.compile(r"^(?:global|[a-z]{2,14}-[a-z]{2,14}[0-9]+)$")
 MODEL_ID_RE = re.compile(r"^(?:models/)?[a-z0-9][a-z0-9._-]{0,119}$")
 
 ALLOWED_VERTEX_LOCATIONS: frozenset[str] = frozenset(
@@ -53,17 +52,18 @@ ALLOWED_VERTEX_LOCATIONS: frozenset[str] = frozenset(
     }
 )
 
-PUBLIC_ALLOWED_MODELS: frozenset[str] = frozenset(
-    {
-        "gemini-4-carbon",
-        "gemini-4-neon",
-        "gemini-helium",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
-    }
-)
+# Canonical Gemini model pricing (USD per 1M input / output tokens) and public allowlist.
+GEMINI_MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float]] = {
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-helium": (1.50, 7.50),
+    "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.7-flash": (1.50, 7.50),
+    "gemini-3.6-flash": (1.50, 7.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+}
+
+PUBLIC_ALLOWED_MODELS: frozenset[str] = frozenset(GEMINI_MODEL_PRICING_PER_1M_USD)
 
 # Per-case and suite-wide safety bounds to prevent memory/CPU/token DoS.
 MAX_CASE_ID_LEN = 128
@@ -147,7 +147,7 @@ class InspectRequest(BaseModel):
     @classmethod
     def _validate_location(cls, value: str) -> str:
         cleaned = value.strip().lower()
-        if not VERTEX_LOCATION_RE.fullmatch(cleaned) or cleaned not in ALLOWED_VERTEX_LOCATIONS:
+        if cleaned not in ALLOWED_VERTEX_LOCATIONS:
             raise ValueError(
                 f"Unsupported or invalid Vertex AI location {value!r}. "
                 "Use 'global' or a supported GCP region (e.g. 'us-central1', 'europe-west1')."
@@ -158,9 +158,13 @@ class InspectRequest(BaseModel):
     @classmethod
     def _validate_cases_bounds(cls, cases: list[EvalCase]) -> list[EvalCase]:
         total_prompt_chars = 0
+        seen_case_ids: set[str] = set()
         for idx, case in enumerate(cases):
             if len(case.case_id) > MAX_CASE_ID_LEN:
                 raise ValueError(f"cases[{idx}].case_id exceeds {MAX_CASE_ID_LEN} characters.")
+            if case.case_id in seen_case_ids:
+                raise ValueError(f"Duplicate case_id {case.case_id!r} in cases.")
+            seen_case_ids.add(case.case_id)
             if case.group_id is not None and len(case.group_id) > MAX_GROUP_ID_LEN:
                 raise ValueError(f"cases[{idx}].group_id exceeds {MAX_GROUP_ID_LEN} characters.")
             if len(case.prompt) > MAX_PROMPT_LEN:
@@ -273,6 +277,22 @@ class OutputChangeDiff(BaseModel):
     baseline_pass_rate: float
     candidate_pass_rate: float
     candidate_violations: list[str] = Field(default_factory=list)
+
+
+class HealthResponse(BaseModel):
+    """Health-check payload returned by GET /health."""
+
+    status: Literal["ok"] = "ok"
+    service: str = "model-change-check"
+
+
+class ConfigResponse(BaseModel):
+    """Runtime configuration summary returned by GET /api/config."""
+
+    project_locked: bool
+    project_configured: bool
+    allowed_models: list[str]
+    allowed_projects: list[str] | None = None
 
 
 class UpgradeReport(BaseModel):

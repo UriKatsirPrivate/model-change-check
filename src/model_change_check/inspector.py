@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
@@ -20,8 +19,8 @@ from evallab import (
 from model_change_check.schemas import (
     ALLOWED_VERTEX_LOCATIONS,
     GCP_PROJECT_ID_RE,
+    GEMINI_MODEL_PRICING_PER_1M_USD,
     MODEL_ID_RE,
-    VERTEX_LOCATION_RE,
     InspectRequest,
     OutputChangeDiff,
     TargetSpec,
@@ -30,6 +29,10 @@ from model_change_check.schemas import (
 )
 
 ProgressHook = Callable[[dict[str, Any]], None]
+
+
+class RequestConfigError(ValueError):
+    """Client-safe configuration or input validation error."""
 
 
 class InspectionCancelledError(RuntimeError):
@@ -51,19 +54,6 @@ class _CancellableExecutor:
         if self._cancel_event.is_set():
             raise InspectionCancelledError("Inspection cancelled.")
         return result
-
-
-# Standard-tier USD pricing per 1M input / output tokens (Gemini API docs).
-# Callers can override per target via TargetSpec.cost_per_1m_input_usd / cost_per_1m_output_usd.
-GEMINI_MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float]] = {
-    "gemini-4-carbon": (4.00, 20.00),
-    "gemini-4-neon": (3.00, 15.00),
-    "gemini-helium": (1.50, 7.50),
-    "gemini-3.8-flash": (1.50, 7.50),
-    "gemini-3.7-flash": (1.50, 7.50),
-    "gemini-3.6-flash": (1.50, 7.50),
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-}
 
 
 def resolve_model_pricing(spec: TargetSpec) -> tuple[float | None, float | None]:
@@ -89,21 +79,21 @@ def build_executor(
 ) -> TargetExecutor:
     """Create a live Vertex AI GeminiTargetExecutor with defense-in-depth validation."""
     if mode != "vertex_gemini":
-        raise ValueError(f"Unsupported execution mode: {mode!r}")
+        raise RequestConfigError(f"Unsupported execution mode: {mode!r}")
 
     clean_location = location.strip().lower()
-    if not VERTEX_LOCATION_RE.fullmatch(clean_location) or clean_location not in ALLOWED_VERTEX_LOCATIONS:
-        raise ValueError(f"Unsupported or invalid Vertex AI location: {location!r}")
+    if clean_location not in ALLOWED_VERTEX_LOCATIONS:
+        raise RequestConfigError(f"Unsupported or invalid Vertex AI location: {location!r}")
 
     clean_project: str | None = None
     if project is not None and project.strip():
         clean_project = project.strip()
         if not GCP_PROJECT_ID_RE.fullmatch(clean_project):
-            raise ValueError(f"Invalid GCP project ID: {project!r}")
+            raise RequestConfigError(f"Invalid GCP project ID: {project!r}")
 
     clean_model = spec.model.strip()
     if not MODEL_ID_RE.fullmatch(clean_model):
-        raise ValueError(f"Invalid model identifier: {spec.model!r}")
+        raise RequestConfigError(f"Invalid model identifier: {spec.model!r}")
 
     cost_in, cost_out = resolve_model_pricing(spec)
     return GeminiTargetExecutor(
@@ -121,14 +111,12 @@ def build_executor(
 
 
 def _first_output_by_case(records: list[EvalRecord]) -> dict[str, str]:
-    grouped: dict[str, list[EvalRecord]] = defaultdict(list)
+    best: dict[str, tuple[int, str]] = {}
     for rec in records:
-        grouped[rec.case_id].append(rec)
-    out: dict[str, str] = {}
-    for cid, recs in grouped.items():
-        first = min(recs, key=lambda r: r.run_index)
-        out[cid] = first.output_text
-    return out
+        prev = best.get(rec.case_id)
+        if prev is None or rec.run_index < prev[0]:
+            best[rec.case_id] = (rec.run_index, rec.output_text)
+    return {cid: txt for cid, (_, txt) in best.items()}
 
 
 def run_upgrade_check(
@@ -143,17 +131,25 @@ def run_upgrade_check(
     if cancel_event is not None and cancel_event.is_set():
         raise InspectionCancelledError("Inspection cancelled.")
 
-    base_exec = baseline_executor or build_executor(
-        request.baseline,
-        mode=request.mode,
-        project=request.project,
-        location=request.location,
+    base_exec = (
+        baseline_executor
+        if baseline_executor is not None
+        else build_executor(
+            request.baseline,
+            mode=request.mode,
+            project=request.project,
+            location=request.location,
+        )
     )
-    cand_exec = candidate_executor or build_executor(
-        request.candidate,
-        mode=request.mode,
-        project=request.project,
-        location=request.location,
+    cand_exec = (
+        candidate_executor
+        if candidate_executor is not None
+        else build_executor(
+            request.candidate,
+            mode=request.mode,
+            project=request.project,
+            location=request.location,
+        )
     )
 
     if cancel_event is not None:
@@ -166,22 +162,21 @@ def run_upgrade_check(
 
     def _emit_progress(stage: str, rec: EvalRecord) -> None:
         nonlocal completed
-        if cancel_event is not None and cancel_event.is_set():
-            return
         with progress_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                return
             completed += 1
-            done_count = completed
-        if on_event is not None:
-            on_event(
-                {
-                    "type": "progress",
-                    "stage": stage,
-                    "case_id": rec.case_id,
-                    "run_index": rec.run_index,
-                    "completed": done_count,
-                    "total": total_trials,
-                }
-            )
+            if on_event is not None:
+                on_event(
+                    {
+                        "type": "progress",
+                        "stage": stage,
+                        "case_id": rec.case_id,
+                        "run_index": rec.run_index,
+                        "completed": completed,
+                        "total": total_trials,
+                    }
+                )
 
     base_records = run_suite(
         request.cases,
