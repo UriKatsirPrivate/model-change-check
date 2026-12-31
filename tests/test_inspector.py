@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import threading
+
 import pytest
 from pydantic import ValidationError
 
 from model_change_check import InspectRequest, run_upgrade_check
-from model_change_check.inspector import build_executor, resolve_model_pricing
+from model_change_check.inspector import (
+    InspectionCancelledError,
+    build_executor,
+    resolve_model_pricing,
+)
 from model_change_check.schemas import TargetSpec
 from conftest import StubTargetExecutor, make_inspect_request
 
@@ -81,3 +87,46 @@ def test_resolve_model_pricing_uses_defaults_and_overrides() -> None:
 
     unknown_spec = TargetSpec(label="Unknown", model="gemini-custom-unpriced")
     assert resolve_model_pricing(unknown_spec) == (None, None)
+
+
+def test_build_executor_rejects_unsafe_location_and_project() -> None:
+    spec = TargetSpec(label="Base", model="gemini-helium")
+    with pytest.raises(ValueError, match="location"):
+        build_executor(spec, project="test-gcp-project", location="attacker.example/")
+    with pytest.raises(ValueError, match="project"):
+        build_executor(spec, project="../evil-proj", location="global")
+
+
+def test_run_upgrade_check_honors_cancel_event() -> None:
+    req = make_inspect_request(repeats=2)
+    base_exec = StubTargetExecutor(req.baseline.model)
+    cand_exec = StubTargetExecutor(req.candidate.model)
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(InspectionCancelledError):
+        run_upgrade_check(
+            req,
+            baseline_executor=base_exec,
+            candidate_executor=cand_exec,
+            cancel_event=cancel,
+        )
+
+
+def test_latency_cost_deltas_and_edge_cases() -> None:
+    req = make_inspect_request(repeats=2)
+    base_exec = StubTargetExecutor(req.baseline.model, latency_ms=100.0, cost_usd=0.0)
+    cand_exec = StubTargetExecutor(req.candidate.model, latency_ms=145.5, cost_usd=0.002)
+    report = run_upgrade_check(req, baseline_executor=base_exec, candidate_executor=cand_exec)
+    assert report.repeats == 2
+    assert report.latency_delta_ms == 45.5
+    assert report.p95_latency_delta_ms == 45.5
+    # Zero baseline cost must avoid division-by-zero and return None
+    assert report.cost_delta_pct is None
+
+    # Partial pricing override uses table fallback for the unset side
+    partial_spec = TargetSpec(
+        label="Partial",
+        model="gemini-helium",
+        cost_per_1m_input_usd=1.25,
+    )
+    assert resolve_model_pricing(partial_spec) == (1.25, 7.50)

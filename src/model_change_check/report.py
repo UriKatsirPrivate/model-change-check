@@ -2,7 +2,30 @@
 
 from __future__ import annotations
 
+import re
+
 from model_change_check.schemas import UpgradeReport
+
+_MD_SPECIAL_RE = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>])")
+_WHITESPACE_RE = re.compile(r"[\r\n\t]+")
+
+
+def _sanitize_md_text(value: str, *, max_len: int = 240) -> str:
+    """Escape Markdown/HTML control characters and collapse newlines to prevent injection."""
+    collapsed = _WHITESPACE_RE.sub(" ", str(value)).strip()
+    if len(collapsed) > max_len:
+        collapsed = collapsed[: max_len - 1] + "…"
+    return _MD_SPECIAL_RE.sub(r"\\\1", collapsed)
+
+
+def _sanitize_md_code(value: str, *, max_len: int = 128) -> str:
+    """Render an untrusted identifier inside Markdown inline code safely."""
+    collapsed = _WHITESPACE_RE.sub(" ", str(value)).strip()
+    if len(collapsed) > max_len:
+        collapsed = collapsed[: max_len - 1] + "…"
+    # Strip backticks and pipe characters so neither code spans nor table cells can break out.
+    safe = collapsed.replace("`", "'").replace("|", "/")
+    return f"`{safe}`"
 
 
 def _fmt_usd(value: float | None) -> str:
@@ -32,9 +55,9 @@ def render_upgrade_markdown(report: UpgradeReport) -> str:
     lines = [
         f"# Model-Change Check Release Report — {g.verdict}",
         "",
-        f"- **Suite:** {report.suite_name} (`mode={report.mode}`)",
-        f"- **Upgrade:** `{report.baseline_model}` → `{report.candidate_model}`",
-        f"- **Recommendation:** {report.recommendation}",
+        f"- **Suite:** {_sanitize_md_text(report.suite_name, max_len=120)} (`mode={report.mode}`)",
+        f"- **Upgrade:** {_sanitize_md_code(report.baseline_model)} → {_sanitize_md_code(report.candidate_model)}",
+        f"- **Recommendation:** {_sanitize_md_text(report.recommendation, max_len=500)}",
         f"- **Pass Rate:** {g.baseline_pass_rate:.1%} → {g.candidate_pass_rate:.1%} "
         f"(Δ {g.delta_pass_rate:+.1%}, 95% cluster CI [{g.ci_low:+.1%}, {g.ci_high:+.1%}])",
         f"- **Exact McNemar:** {g.mcnemar_b_improved} improved / {g.mcnemar_c_regressed} regressed "
@@ -50,11 +73,15 @@ def render_upgrade_markdown(report: UpgradeReport) -> str:
         "|---|---|---:|---:|:---:|---|---|",
     ]
     for d in report.output_diffs:
-        viols = ", ".join(d.candidate_violations) if d.candidate_violations else "—"
+        viols = (
+            ", ".join(_sanitize_md_text(v, max_len=160) for v in d.candidate_violations)
+            if d.candidate_violations
+            else "—"
+        )
         lines.append(
-            f"| `{d.case_id}` | `{d.group_id}` | {d.baseline_pass_rate:.0%} | "
-            f"{d.candidate_pass_rate:.0%} | {'Yes' if d.output_changed else 'No'} | "
-            f"{d.direction} | {viols} |"
+            f"| {_sanitize_md_code(d.case_id)} | {_sanitize_md_code(d.group_id)} | "
+            f"{d.baseline_pass_rate:.0%} | {d.candidate_pass_rate:.0%} | "
+            f"{'Yes' if d.output_changed else 'No'} | {d.direction} | {viols} |"
         )
 
     return "\n".join(lines) + "\n"

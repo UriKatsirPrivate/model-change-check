@@ -1,7 +1,8 @@
 // Model-Change Check workbench client (zero innerHTML — DOM constructed safely via textContent)
 
 const state = {
-  defaultProject: "",
+  projectLocked: true,
+  projectConfigured: false,
   lastReport: null,
   lastRunSignature: null,
   activeView: "setup", // "setup" | "running" | "results"
@@ -52,6 +53,7 @@ const els = {
   candidatePrompt: document.getElementById("candidate-prompt"),
   candidatePromptMeta: document.getElementById("candidate-prompt-meta"),
   projectInput: document.getElementById("project-input"),
+  projectHint: document.getElementById("project-hint"),
   repeatsInput: document.getElementById("repeats-input"),
   casesJson: document.getElementById("cases-json"),
   casesStatus: document.getElementById("cases-status"),
@@ -289,28 +291,43 @@ function syncPromptModeUI() {
   els.baselinePromptLabel.appendChild(el("em", "optional-tag", "(optional)"));
 }
 
+let _cachedCasesRaw = null;
+let _cachedCasesResult = { count: 0, text: "No cases yet", cls: "field-meta" };
+
 function parseCasesCount() {
   const raw = els.casesJson.value.trim();
-  if (!raw) {
-    els.casesStatus.textContent = "No cases yet";
-    els.casesStatus.className = "field-meta";
-    return 0;
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      els.casesStatus.textContent = "Must be a JSON array";
-      els.casesStatus.className = "field-meta field-meta-error";
-      return null;
+  if (raw !== _cachedCasesRaw) {
+    _cachedCasesRaw = raw;
+    if (!raw) {
+      _cachedCasesResult = { count: 0, text: "No cases yet", cls: "field-meta" };
+    } else {
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          _cachedCasesResult = {
+            count: null,
+            text: "Must be a JSON array",
+            cls: "field-meta field-meta-error",
+          };
+        } else {
+          _cachedCasesResult = {
+            count: parsed.length,
+            text: `${parsed.length} case${parsed.length === 1 ? "" : "s"} valid`,
+            cls: "field-meta",
+          };
+        }
+      } catch (err) {
+        _cachedCasesResult = {
+          count: null,
+          text: `JSON error: ${err.message}`,
+          cls: "field-meta field-meta-error",
+        };
+      }
     }
-    els.casesStatus.textContent = `${parsed.length} case${parsed.length === 1 ? "" : "s"} valid`;
-    els.casesStatus.className = "field-meta";
-    return parsed.length;
-  } catch (err) {
-    els.casesStatus.textContent = `JSON error: ${err.message}`;
-    els.casesStatus.className = "field-meta field-meta-error";
-    return null;
   }
+  els.casesStatus.textContent = _cachedCasesResult.text;
+  els.casesStatus.className = _cachedCasesResult.cls;
+  return _cachedCasesResult.count;
 }
 
 // Gate Rules (sign-safe UI -> evallab.GateConfig)
@@ -414,24 +431,28 @@ function resetGateDefaults() {
 function getReadiness() {
   const base = els.baselineModel.value.trim();
   const cand = els.candidateModel.value.trim();
-  const project = els.projectInput.value.trim();
+  const project = state.projectLocked ? "" : els.projectInput.value.trim();
   const caseCount = parseCasesCount();
   const hasCases = typeof caseCount === "number" && caseCount > 0;
-  const hasProject = Boolean(project);
+  const hasProject = state.projectLocked ? state.projectConfigured : Boolean(project);
   const canInspect = Boolean(base && cand && hasCases && hasProject);
   return { base, cand, project, caseCount, hasCases, hasProject, canInspect };
 }
 
-function getConfigSignature() {
+function getClampedRepeats() {
+  return Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 1));
+}
+
+function getConfigSignature(gateCfg = buildGateConfig()) {
   return JSON.stringify({
     base: els.baselineModel.value.trim(),
     cand: els.candidateModel.value.trim(),
     repeats: els.repeatsInput.value,
-    project: els.projectInput.value.trim(),
+    project: state.projectLocked ? null : els.projectInput.value.trim(),
     basePrompt: els.baselinePrompt.value,
     candPrompt: getEffectiveCandidatePrompt(),
     cases: els.casesJson.value.trim(),
-    gate: buildGateConfig(),
+    gate: gateCfg,
   });
 }
 
@@ -440,7 +461,7 @@ function updateConfigSummary() {
   const r = getReadiness();
   const gateCfg = buildGateConfig();
   const customGate = updateGateUI(gateCfg);
-  const repeats = Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 1));
+  const repeats = getClampedRepeats();
   const casesLabel =
     r.caseCount === null
       ? "invalid JSON"
@@ -472,7 +493,7 @@ function updateConfigSummary() {
   els.btnRunInspect.disabled = !r.canInspect || busy;
   els.btnRerunInspect.disabled = !r.canInspect || busy;
 
-  const isSettled = Boolean(state.lastReport && state.lastRunSignature === getConfigSignature());
+  const isSettled = Boolean(state.lastReport && state.lastRunSignature === getConfigSignature(gateCfg));
   els.btnEditSetup.className = isSettled ? "btn btn-primary" : "btn btn-secondary";
   els.btnRerunInspect.className = isSettled ? "btn btn-secondary" : "btn btn-primary";
   els.btnRerunInspect.textContent = isSettled ? "Re-run" : "Run Upgrade Check";
@@ -486,9 +507,9 @@ function buildInspectPayload() {
   return {
     suite_name: "Upgrade Check",
     mode: "vertex_gemini",
-    project: els.projectInput.value.trim() || null,
+    project: state.projectLocked ? null : (els.projectInput.value.trim() || null),
     location: "global",
-    repeats: Math.max(1, Math.min(5, Number(els.repeatsInput.value) || 1)),
+    repeats: getClampedRepeats(),
     baseline: {
       label: "Baseline",
       model: els.baselineModel.value.trim(),
@@ -637,7 +658,7 @@ function renderUpgradeReport(report) {
 
   // Card 3: Output Stability
   els.kpiChanged.textContent = `${report.changed_output_count} / ${g.case_count} changed`;
-  const runsPerCase = Math.max(1, Number(els.repeatsInput.value) || 1);
+  const runsPerCase = Math.max(1, Number(report.repeats) || getClampedRepeats());
   if (runsPerCase <= 1) {
     els.kpiStability.textContent =
       report.changed_output_count === 0
@@ -665,9 +686,13 @@ function renderUpgradeReport(report) {
   els.kpiLatency.textContent = `${latTxt} · ${p95Txt}`;
   if (g.baseline_mean_cost_usd !== null && g.candidate_mean_cost_usd !== null) {
     els.kpiCost.title = `${fmtUsd(g.baseline_mean_cost_usd)} → ${fmtUsd(g.candidate_mean_cost_usd)}`;
+  } else {
+    els.kpiCost.removeAttribute("title");
   }
   if (g.baseline_mean_latency_ms !== null && g.candidate_mean_latency_ms !== null) {
     els.kpiLatency.title = `${fmtMs(g.baseline_mean_latency_ms)} → ${fmtMs(g.candidate_mean_latency_ms)}`;
+  } else {
+    els.kpiLatency.removeAttribute("title");
   }
 
   // Tab counts
@@ -832,23 +857,45 @@ function cancelActiveRun() {
   }
 }
 
+function restoreVerdictPill() {
+  if (!state.lastReport) {
+    els.verdictPill.textContent = "READY";
+    els.verdictPill.className = "badge badge-neutral";
+    return;
+  }
+  const isShip = state.lastReport.gate.verdict === "SHIP";
+  els.verdictPill.textContent = state.lastReport.gate.verdict;
+  els.verdictPill.className = `badge ${isShip ? "badge-ship" : "badge-hold"}`;
+}
+
 async function readSseStream(res, onMessage) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop() || "";
+  const processChunk = (chunk) => {
+    const line = chunk.trim();
+    if (!line.startsWith("data:")) return;
+    onMessage(JSON.parse(line.slice(5).trim()));
+  };
 
-    for (const chunk of chunks) {
-      const line = chunk.trim();
-      if (!line.startsWith("data:")) continue;
-      onMessage(JSON.parse(line.slice(5).trim()));
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+      for (const chunk of chunks) {
+        processChunk(chunk);
+      }
     }
+    buffer += decoder.decode();
+    for (const chunk of buffer.split("\n\n")) {
+      if (chunk.trim()) processChunk(chunk);
+    }
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -880,6 +927,7 @@ async function runInspectStream({ inline = false } = {}) {
   els.verdictPill.className = "badge badge-neutral";
 
   let completedSuccessfully = false;
+  let sawError = false;
   try {
     const res = await fetch("/api/inspect/stream", {
       method: "POST",
@@ -889,7 +937,10 @@ async function runInspectStream({ inline = false } = {}) {
     });
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
-      throw new Error(errBody.detail || `HTTP ${res.status}`);
+      const detail = Array.isArray(errBody.detail)
+        ? errBody.detail.map((d) => d.msg || "Invalid input").join("; ")
+        : errBody.detail;
+      throw new Error(detail || `HTTP ${res.status}`);
     }
     await readSseStream(res, (msg) => {
       if (msg.type === "progress") {
@@ -909,24 +960,23 @@ async function runInspectStream({ inline = false } = {}) {
         renderUpgradeReport(msg.report);
         mainTabs.activate(document.getElementById("tab-overview"));
       } else if (msg.type === "error") {
+        sawError = true;
         showError(`Inspection error: ${msg.message}`);
       }
     });
+    if (!completedSuccessfully && !sawError) {
+      showError("Inspection stream ended unexpectedly before completing.");
+    }
   } catch (err) {
     if (err.name === "AbortError") {
       showError("Upgrade check cancelled.");
     } else {
       showError(`Inspection failed: ${err.message}`);
     }
-    if (!state.lastReport) {
-      els.verdictPill.textContent = "READY";
-      els.verdictPill.className = "badge badge-neutral";
-    } else {
-      const isShip = state.lastReport.gate.verdict === "SHIP";
-      els.verdictPill.textContent = state.lastReport.gate.verdict;
-      els.verdictPill.className = `badge ${isShip ? "badge-ship" : "badge-hold"}`;
-    }
   } finally {
+    if (!completedSuccessfully) {
+      restoreVerdictPill();
+    }
     stopProgress({ completedSuccessfully });
   }
 }
@@ -947,6 +997,27 @@ function applyExample({ regression }) {
   updateConfigSummary();
 }
 
+function syncProjectField() {
+  if (state.projectLocked) {
+    els.projectInput.readOnly = true;
+    els.projectInput.required = false;
+    els.projectInput.value = state.projectConfigured
+      ? "Server-managed (GOOGLE_CLOUD_PROJECT)"
+      : "Not configured on server";
+    if (els.projectHint) {
+      els.projectHint.textContent = state.projectConfigured
+        ? "Locked server-side to GOOGLE_CLOUD_PROJECT."
+        : "Set GOOGLE_CLOUD_PROJECT or run gcloud auth application-default login on the server.";
+    }
+  } else {
+    els.projectInput.readOnly = false;
+    els.projectInput.required = true;
+    if (els.projectHint) {
+      els.projectHint.textContent = "Enter an allowlisted Vertex AI GCP project ID.";
+    }
+  }
+}
+
 function clearSetup() {
   showError("");
   els.baselineModel.value = "";
@@ -956,7 +1027,10 @@ function clearSetup() {
   els.candidatePrompt.value = "";
   els.casesJson.value = "";
   els.repeatsInput.value = "1";
-  els.projectInput.value = state.defaultProject || "";
+  if (!state.projectLocked) {
+    els.projectInput.value = "";
+  }
+  syncProjectField();
   resetGateDefaults();
   updateConfigSummary();
 }
@@ -1035,8 +1109,14 @@ async function init() {
   const res = await fetch("/api/config");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
-  state.defaultProject = (data.default_project || "").trim();
-  els.projectInput.value = state.defaultProject;
+  state.projectLocked = data.project_locked !== false;
+  state.projectConfigured = Boolean(data.project_configured);
+  syncProjectField();
+  if (state.projectLocked && !state.projectConfigured) {
+    showError(
+      "Server GCP project is not configured. Set GOOGLE_CLOUD_PROJECT or run 'gcloud auth application-default login' and restart."
+    );
+  }
   resetGateDefaults();
   updateConfigSummary();
   showView("setup");

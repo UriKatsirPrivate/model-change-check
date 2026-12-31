@@ -3,35 +3,68 @@
 from __future__ import annotations
 
 import asyncio
-import functools
+from collections import deque
 import hmac
+from importlib.metadata import PackageNotFoundError, version as pkg_version
 import json
+import logging
 import os
-from collections.abc import AsyncIterator
 from pathlib import Path
+import threading
+import time
+from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from model_change_check.inspector import run_upgrade_check
-from model_change_check.schemas import InspectRequest, UpgradeReport
+from model_change_check.inspector import InspectionCancelledError, run_upgrade_check
+from model_change_check.schemas import (
+    GCP_PROJECT_ID_RE,
+    PUBLIC_ALLOWED_MODELS,
+    InspectRequest,
+    UpgradeReport,
+    normalize_model_id,
+)
 
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+MAX_BODY_BYTES = 512 * 1024  # 512 KiB hard cap on HTTP request bodies
+SSE_QUEUE_MAXSIZE = 256
+
+try:
+    APP_VERSION = pkg_version("model-change-check")
+except PackageNotFoundError:
+    APP_VERSION = "0.1.0"
+
+logger = logging.getLogger("model_change_check.api")
+
+_adc_project_lock = threading.Lock()
+_cached_adc_project: str | None = None
 
 
-@functools.lru_cache(maxsize=1)
 def _detect_adc_project() -> str | None:
-    """Best-effort detection of the default GCP project ID from local/Cloud Run credentials."""
-    try:
-        import google.auth
+    """Best-effort detection of the default GCP project ID; caches only non-empty results."""
+    global _cached_adc_project
+    if _cached_adc_project is not None:
+        return _cached_adc_project
+    with _adc_project_lock:
+        if _cached_adc_project is not None:
+            return _cached_adc_project
+        try:
+            import google.auth
 
-        _, detected = google.auth.default()
-        val = (detected or "").strip()
-        return val or None
-    except Exception:
-        return None
+            _, detected = google.auth.default()
+            val = (detected or "").strip()
+            if val:
+                _cached_adc_project = val
+                return val
+            return None
+        except Exception:
+            return None
 
 
 def detect_default_project() -> str | None:
@@ -42,78 +75,369 @@ def detect_default_project() -> str | None:
     return _detect_adc_project()
 
 
+def get_allowed_projects() -> tuple[str, ...]:
+    """Optional comma-separated GCP project allowlist via MCC_ALLOWED_PROJECTS."""
+    raw = os.environ.get("MCC_ALLOWED_PROJECTS", "").strip()
+    if not raw:
+        return ()
+    projects: list[str] = []
+    for item in raw.split(","):
+        cleaned = item.strip()
+        if cleaned and GCP_PROJECT_ID_RE.fullmatch(cleaned):
+            projects.append(cleaned)
+    return tuple(dict.fromkeys(projects))
+
+
+def get_allowed_models() -> frozenset[str]:
+    """Server-side model allowlist (MCC_ALLOWED_MODELS or public Gemini defaults)."""
+    raw = os.environ.get("MCC_ALLOWED_MODELS", "").strip()
+    if not raw:
+        return PUBLIC_ALLOWED_MODELS
+    models = {normalize_model_id(m) for m in raw.split(",") if m.strip()}
+    return frozenset(models) if models else PUBLIC_ALLOWED_MODELS
+
+
+def get_allowed_hosts() -> list[str]:
+    """Allowed HTTP Host header values (mitigates DNS rebinding on local and Cloud Run)."""
+    raw = os.environ.get("MCC_ALLOWED_HOSTS", "").strip()
+    if raw:
+        hosts = [h.strip() for h in raw.split(",") if h.strip()]
+        if hosts:
+            return hosts
+    if os.environ.get("K_SERVICE"):
+        return ["*.run.app", "eval.genaitools.cloud", "localhost", "127.0.0.1"]
+    return ["127.0.0.1", "localhost", "testserver"]
+
+
+def _parse_positive_int_env(name: str, default: int, *, minimum: int = 1, maximum: int = 1000) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, val))
+
+
+def resolve_server_project(requested_project: str | None) -> str:
+    """Lock server-mode Vertex AI calls to GOOGLE_CLOUD_PROJECT or MCC_ALLOWED_PROJECTS."""
+    allowed = get_allowed_projects()
+    default_proj = detect_default_project()
+
+    if allowed:
+        if requested_project is not None:
+            if requested_project not in allowed:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Requested GCP project is not permitted by server configuration.",
+                )
+            return requested_project
+        if default_proj and default_proj in allowed:
+            return default_proj
+        return allowed[0]
+
+    if not default_proj:
+        raise HTTPException(
+            status_code=503,
+            detail="Server GCP project is not configured. Set GOOGLE_CLOUD_PROJECT.",
+        )
+    if requested_project is not None and requested_project != default_proj:
+        raise HTTPException(
+            status_code=403,
+            detail="Server is locked to its configured GCP project.",
+        )
+    return default_proj
+
+
+def validate_server_models(payload: InspectRequest) -> None:
+    """Ensure baseline and candidate models are in the server's Gemini allowlist."""
+    allowed = get_allowed_models()
+    for role, model in (("baseline", payload.baseline.model), ("candidate", payload.candidate.model)):
+        if normalize_model_id(model) not in allowed:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Requested {role} model is not permitted by server policy.",
+            )
+
+
+def _client_key(request: Request) -> str:
+    """Derive a rate-limit key without trusting client-spoofable X-Forwarded-For locally."""
+    if os.environ.get("K_SERVICE"):
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                # Google Front End appends the verified client IP as the rightmost entry.
+                return parts[-1]
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+class _SlidingWindowRateLimiter:
+    """Bounded in-memory sliding-window rate limiter per client key."""
+
+    def __init__(self, max_requests: int, window_seconds: float = 60.0, max_keys: int = 1024) -> None:
+        self._max_requests = max_requests
+        self._window = window_seconds
+        self._max_keys = max_keys
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self._window
+        with self._lock:
+            bucket = self._hits.get(key)
+            if bucket is None:
+                if len(self._hits) >= self._max_keys:
+                    self._evict_stale(cutoff)
+                bucket = deque()
+                self._hits[key] = bucket
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self._max_requests:
+                return False
+            bucket.append(now)
+            return True
+
+    def _evict_stale(self, cutoff: float) -> None:
+        stale = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
+        for k in stale:
+            del self._hits[k]
+        if len(self._hits) >= self._max_keys:
+            oldest_key = next(iter(self._hits))
+            del self._hits[oldest_key]
+
+
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
-    """Optional API-key guard activated whenever MCC_API_KEY is set."""
+    """API-key guard activated whenever MCC_API_KEY is set (fail-closed if MCC_REQUIRE_API_KEY=1)."""
     expected = os.environ.get("MCC_API_KEY", "").strip()
+    require_key = os.environ.get("MCC_REQUIRE_API_KEY", "").strip() == "1"
     if not expected:
+        if require_key:
+            raise HTTPException(status_code=503, detail="API authentication is not configured.")
         return
-    if not x_api_key or not hmac.compare_digest(x_api_key.strip(), expected):
+    if not x_api_key or not hmac.compare_digest(
+        x_api_key.strip().encode("utf-8"),
+        expected.encode("utf-8"),
+    ):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key.")
 
 
 def create_app() -> FastAPI:
+    enable_docs = os.environ.get("MCC_ENABLE_DOCS", "").strip() == "1"
     app = FastAPI(
         title="Model-Change Check",
-        version="0.1.0",
+        version=APP_VERSION,
         description="LLM model-upgrade inspector and evallab release gate.",
+        max_body_size=MAX_BODY_BYTES,
+        docs_url="/docs" if enable_docs else None,
+        redoc_url="/redoc" if enable_docs else None,
+        openapi_url="/openapi.json" if enable_docs else None,
     )
 
+    max_concurrent = _parse_positive_int_env("MCC_MAX_CONCURRENT_INSPECTIONS", 2, minimum=1, maximum=16)
+    rate_per_min = _parse_positive_int_env("MCC_RATE_LIMIT_PER_MIN", 10, minimum=1, maximum=300)
+    inspect_timeout_sec = float(
+        _parse_positive_int_env("MCC_INSPECT_TIMEOUT_SEC", 240, minimum=5, maximum=290)
+    )
+    concurrency_sem = asyncio.Semaphore(max_concurrent)
+    rate_limiter = _SlidingWindowRateLimiter(max_requests=rate_per_min, window_seconds=60.0)
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=get_allowed_hosts())
+
+    @app.exception_handler(RequestValidationError)
+    async def sanitized_validation_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Strip raw "input" values to avoid echoing customer payloads and prevent NaN JSON crashes.
+        safe_errors = [
+            {
+                "loc": list(err.get("loc", ())),
+                "msg": str(err.get("msg", "Invalid input.")),
+                "type": str(err.get("type", "value_error")),
+            }
+            for err in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": safe_errors})
+
     @app.middleware("http")
-    async def add_security_headers(request: Request, call_next: Any) -> Response:
+    async def enforce_origin_and_security_headers(request: Request, call_next: Any) -> Response:
+        # Reject cross-origin browser POST requests to /api/* (defense in depth against CSRF/DNS rebinding).
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
+            origin = request.headers.get("origin")
+            if origin:
+                origin_host = urlparse(origin).netloc.lower()
+                req_host = (request.headers.get("host") or "").lower()
+                if not origin_host or origin_host != req_host:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-origin API requests are forbidden."},
+                    )
+
         response: Response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+            "img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; "
+            "base-uri 'self'; form-action 'self'"
         )
-        if "Cache-Control" not in response.headers:
+        if (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").strip().lower() == "https"
+        ):
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        elif "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-cache"
         return response
 
+    def _prepare_server_request(request: Request, payload: InspectRequest) -> InspectRequest:
+        if not rate_limiter.allow(_client_key(request)):
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Please wait before starting another inspection.",
+                headers={"Retry-After": "60"},
+            )
+        validate_server_models(payload)
+        resolved_project = resolve_server_project(payload.project)
+        return payload.model_copy(update={"project": resolved_project})
+
+    async def _acquire_slot() -> None:
+        if concurrency_sem.locked():
+            raise HTTPException(
+                status_code=429,
+                detail="Another upgrade inspection is already running. Try again shortly.",
+                headers={"Retry-After": "5"},
+            )
+        await concurrency_sem.acquire()
+
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "model-change-check", "version": "0.1.0"}
+        return {"status": "ok", "service": "model-change-check"}
 
     @app.get("/api/config")
     def get_config(_: None = Depends(verify_api_key)) -> dict[str, Any]:
+        allowed_projects = get_allowed_projects()
+        default_project = detect_default_project()
         return {
-            "default_project": detect_default_project(),
+            "project_locked": len(allowed_projects) <= 1,
+            "project_configured": bool(default_project or allowed_projects),
+            "allowed_models": sorted(get_allowed_models()),
         }
 
     @app.post("/api/inspect", response_model=UpgradeReport)
     async def inspect_sync(
+        request: Request,
         payload: InspectRequest,
         _: None = Depends(verify_api_key),
     ) -> UpgradeReport:
+        effective_payload = _prepare_server_request(request, payload)
+        await _acquire_slot()
+        cancel_event = threading.Event()
         try:
-            return await asyncio.to_thread(run_upgrade_check, payload)
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    run_upgrade_check,
+                    effective_payload,
+                    cancel_event=cancel_event,
+                ),
+                timeout=inspect_timeout_sec,
+            )
+        except TimeoutError as exc:
+            cancel_event.set()
+            raise HTTPException(status_code=504, detail="Inspection timed out.") from exc
+        except InspectionCancelledError as exc:
+            raise HTTPException(status_code=499, detail="Inspection cancelled.") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.error("Sync inspection failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=502,
+                detail="Inspection failed due to an upstream or internal error.",
+            ) from exc
+        finally:
+            cancel_event.set()
+            concurrency_sem.release()
 
     @app.post("/api/inspect/stream")
     async def inspect_stream(
+        request: Request,
         payload: InspectRequest,
         _: None = Depends(verify_api_key),
     ) -> StreamingResponse:
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        effective_payload = _prepare_server_request(request, payload)
+        await _acquire_slot()
+
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=SSE_QUEUE_MAXSIZE)
+        cancel_event = threading.Event()
         loop = asyncio.get_running_loop()
 
+        def _put_safe(ev: dict[str, Any]) -> None:
+            if cancel_event.is_set():
+                return
+            try:
+                queue.put_nowait(ev)
+            except asyncio.QueueFull:
+                pass
+
         def _on_event(ev: dict[str, Any]) -> None:
-            loop.call_soon_threadsafe(queue.put_nowait, ev)
+            if cancel_event.is_set() or loop.is_closed():
+                return
+            try:
+                loop.call_soon_threadsafe(_put_safe, ev)
+            except RuntimeError:
+                pass
 
         async def _worker() -> None:
             try:
-                report = await asyncio.to_thread(run_upgrade_check, payload, on_event=_on_event)
-                await queue.put({"type": "complete", "report": report.model_dump()})
-            except Exception as exc:
+                report = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        run_upgrade_check,
+                        effective_payload,
+                        on_event=_on_event,
+                        cancel_event=cancel_event,
+                    ),
+                    timeout=inspect_timeout_sec,
+                )
+                if not cancel_event.is_set():
+                    await queue.put({"type": "complete", "report": report.model_dump()})
+            except TimeoutError:
+                cancel_event.set()
+                await queue.put({"type": "error", "message": "Inspection timed out."})
+            except InspectionCancelledError:
+                pass
+            except ValueError as exc:
                 await queue.put({"type": "error", "message": str(exc)})
+            except Exception as exc:
+                logger.error("Streaming inspection failed: %s", type(exc).__name__)
+                await queue.put(
+                    {
+                        "type": "error",
+                        "message": "Inspection failed due to an upstream or internal error.",
+                    }
+                )
             finally:
-                await queue.put(None)
+                concurrency_sem.release()
+                try:
+                    queue.put_nowait(None)
+                except asyncio.QueueFull:
+                    await queue.put(None)
+
+        worker_task = asyncio.create_task(_worker())
+        worker_task.add_done_callback(
+            lambda t: t.exception() if not t.cancelled() else None
+        )
 
         async def _event_gen() -> AsyncIterator[str]:
-            task = asyncio.create_task(_worker())
             try:
                 while True:
                     item = await queue.get()
@@ -121,13 +445,14 @@ def create_app() -> FastAPI:
                         break
                     yield f"data: {json.dumps(item)}\n\n"
             finally:
-                if not task.done():
-                    task.cancel()
+                cancel_event.set()
+                if not worker_task.done():
+                    worker_task.cancel()
 
         return StreamingResponse(
             _event_gen(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
 
     if STATIC_DIR.is_dir():

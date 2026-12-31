@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import threading
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
 from evallab import (
+    EvalCase,
     EvalRecord,
+    ExecutionResult,
     GeminiTargetExecutor,
     TargetExecutor,
     gate,
@@ -15,13 +18,40 @@ from evallab import (
 )
 
 from model_change_check.schemas import (
+    ALLOWED_VERTEX_LOCATIONS,
+    GCP_PROJECT_ID_RE,
+    MODEL_ID_RE,
+    VERTEX_LOCATION_RE,
     InspectRequest,
     OutputChangeDiff,
     TargetSpec,
     UpgradeReport,
+    normalize_model_id,
 )
 
 ProgressHook = Callable[[dict[str, Any]], None]
+
+
+class InspectionCancelledError(RuntimeError):
+    """Raised when an in-flight upgrade inspection is cancelled cooperatively."""
+
+
+class _CancellableExecutor:
+    """Thin TargetExecutor proxy that aborts pending trials once cancel_event is set."""
+
+    def __init__(self, inner: TargetExecutor, cancel_event: threading.Event) -> None:
+        self._inner = inner
+        self._cancel_event = cancel_event
+        self.model_name = inner.model_name
+
+    def execute(self, case: EvalCase, *, run_index: int = 0) -> ExecutionResult:
+        if self._cancel_event.is_set():
+            raise InspectionCancelledError("Inspection cancelled.")
+        result = self._inner.execute(case, run_index=run_index)
+        if self._cancel_event.is_set():
+            raise InspectionCancelledError("Inspection cancelled.")
+        return result
+
 
 # Standard-tier USD pricing per 1M input / output tokens (Gemini API docs).
 # Callers can override per target via TargetSpec.cost_per_1m_input_usd / cost_per_1m_output_usd.
@@ -40,7 +70,7 @@ def resolve_model_pricing(spec: TargetSpec) -> tuple[float | None, float | None]
     """Resolve (input_per_1m_usd, output_per_1m_usd) from explicit overrides or known Gemini table."""
     if spec.cost_per_1m_input_usd is not None and spec.cost_per_1m_output_usd is not None:
         return (spec.cost_per_1m_input_usd, spec.cost_per_1m_output_usd)
-    normalized = spec.model.strip().lower().removeprefix("models/")
+    normalized = normalize_model_id(spec.model)
     default_rates = GEMINI_MODEL_PRICING_PER_1M_USD.get(normalized)
     if default_rates is None:
         return (spec.cost_per_1m_input_usd, spec.cost_per_1m_output_usd)
@@ -57,22 +87,37 @@ def build_executor(
     project: str | None = None,
     location: str = "global",
 ) -> TargetExecutor:
-    """Create a live Vertex AI GeminiTargetExecutor."""
-    if mode == "vertex_gemini":
-        cost_in, cost_out = resolve_model_pricing(spec)
-        return GeminiTargetExecutor(
-            model=spec.model,
-            system_instruction=spec.system_instruction or "Respond concisely and accurately.",
-            vertexai=True,
-            project=project,
-            location=location,
-            temperature=spec.temperature,
-            max_output_tokens=spec.max_output_tokens,
-            thinking_level=spec.thinking_level,
-            cost_per_1m_input_usd=cost_in,
-            cost_per_1m_output_usd=cost_out,
-        )
-    raise ValueError(f"Unsupported execution mode: {mode!r}")
+    """Create a live Vertex AI GeminiTargetExecutor with defense-in-depth validation."""
+    if mode != "vertex_gemini":
+        raise ValueError(f"Unsupported execution mode: {mode!r}")
+
+    clean_location = location.strip().lower()
+    if not VERTEX_LOCATION_RE.fullmatch(clean_location) or clean_location not in ALLOWED_VERTEX_LOCATIONS:
+        raise ValueError(f"Unsupported or invalid Vertex AI location: {location!r}")
+
+    clean_project: str | None = None
+    if project is not None and project.strip():
+        clean_project = project.strip()
+        if not GCP_PROJECT_ID_RE.fullmatch(clean_project):
+            raise ValueError(f"Invalid GCP project ID: {project!r}")
+
+    clean_model = spec.model.strip()
+    if not MODEL_ID_RE.fullmatch(clean_model):
+        raise ValueError(f"Invalid model identifier: {spec.model!r}")
+
+    cost_in, cost_out = resolve_model_pricing(spec)
+    return GeminiTargetExecutor(
+        model=clean_model,
+        system_instruction=spec.system_instruction or "Respond concisely and accurately.",
+        vertexai=True,
+        project=clean_project,
+        location=clean_location,
+        temperature=spec.temperature,
+        max_output_tokens=spec.max_output_tokens,
+        thinking_level=spec.thinking_level,
+        cost_per_1m_input_usd=cost_in,
+        cost_per_1m_output_usd=cost_out,
+    )
 
 
 def _first_output_by_case(records: list[EvalRecord]) -> dict[str, str]:
@@ -92,8 +137,12 @@ def run_upgrade_check(
     baseline_executor: TargetExecutor | None = None,
     candidate_executor: TargetExecutor | None = None,
     on_event: ProgressHook | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> UpgradeReport:
     """Replay all cases across baseline & candidate, gate with evallab, and compute diffs."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise InspectionCancelledError("Inspection cancelled.")
+
     base_exec = baseline_executor or build_executor(
         request.baseline,
         mode=request.mode,
@@ -107,12 +156,21 @@ def run_upgrade_check(
         location=request.location,
     )
 
+    if cancel_event is not None:
+        base_exec = _CancellableExecutor(base_exec, cancel_event)
+        cand_exec = _CancellableExecutor(cand_exec, cancel_event)
+
     total_trials = len(request.cases) * request.repeats * 2
     completed = 0
+    progress_lock = threading.Lock()
 
     def _emit_progress(stage: str, rec: EvalRecord) -> None:
         nonlocal completed
-        completed += 1
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        with progress_lock:
+            completed += 1
+            done_count = completed
         if on_event is not None:
             on_event(
                 {
@@ -120,7 +178,7 @@ def run_upgrade_check(
                     "stage": stage,
                     "case_id": rec.case_id,
                     "run_index": rec.run_index,
-                    "completed": completed,
+                    "completed": done_count,
                     "total": total_trials,
                 }
             )
@@ -132,6 +190,9 @@ def run_upgrade_check(
         max_workers=request.max_workers,
         on_progress=lambda _done, _tot, rec: _emit_progress("baseline", rec),
     )
+    if cancel_event is not None and cancel_event.is_set():
+        raise InspectionCancelledError("Inspection cancelled.")
+
     cand_records = run_suite(
         request.cases,
         cand_exec,
@@ -139,6 +200,8 @@ def run_upgrade_check(
         max_workers=request.max_workers,
         on_progress=lambda _done, _tot, rec: _emit_progress("candidate", rec),
     )
+    if cancel_event is not None and cancel_event.is_set():
+        raise InspectionCancelledError("Inspection cancelled.")
 
     gate_report = gate(base_records, cand_records, request.gate_config)
 
@@ -211,6 +274,7 @@ def run_upgrade_check(
     return UpgradeReport(
         suite_name=request.suite_name,
         mode=request.mode,
+        repeats=request.repeats,
         baseline_label=request.baseline.label,
         baseline_model=request.baseline.model,
         candidate_label=request.candidate.label,

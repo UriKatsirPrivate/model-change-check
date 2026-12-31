@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from typing import Any
 
 import typer
 import uvicorn
@@ -13,6 +15,18 @@ from model_change_check.inspector import run_upgrade_check
 from model_change_check.report import render_upgrade_markdown
 from model_change_check.schemas import InspectRequest
 
+MAX_SUITE_FILE_BYTES = 5 * 1024 * 1024  # 5 MiB cap on CLI suite files
+
+
+class _NoAliasSafeLoader(yaml.SafeLoader):
+    """SafeLoader subclass that rejects YAML aliases to prevent alias-expansion bombs."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            raise ValueError("YAML aliases are not allowed in suite files.")
+        return super().compose_node(parent, index)
+
+
 app = typer.Typer(
     name="mcc",
     help="Model-Change Check: replay real cases, inspect breakages, and gate releases.",
@@ -20,13 +34,19 @@ app = typer.Typer(
 )
 
 
-def _load_structured(path: Path) -> dict:
+def _load_structured(path: Path) -> dict[str, Any]:
     resolved = path.resolve()
     if not resolved.is_file():
         raise FileNotFoundError(f"Suite file not found: {resolved}")
+    size = resolved.stat().st_size
+    if size > MAX_SUITE_FILE_BYTES:
+        raise ValueError(
+            f"Suite file exceeds maximum allowed size ({MAX_SUITE_FILE_BYTES} bytes): {resolved}"
+        )
     raw = resolved.read_text(encoding="utf-8")
     if resolved.suffix.lower() in {".yaml", ".yml"}:
-        data = yaml.safe_load(raw) or {}
+        parsed = yaml.load(raw, Loader=_NoAliasSafeLoader)
+        data = {} if parsed is None else parsed
     else:
         data = json.loads(raw)
     if not isinstance(data, dict):
@@ -37,7 +57,12 @@ def _load_structured(path: Path) -> dict:
 def _write_text(path: Path, content: str) -> None:
     resolved = path.resolve()
     resolved.parent.mkdir(parents=True, exist_ok=True)
-    resolved.write_text(content, encoding="utf-8")
+    fd = os.open(resolved, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    finally:
+        os.chmod(resolved, 0o600)
 
 
 @app.command()
@@ -62,9 +87,13 @@ def inspect(
             data["location"] = location
         if repeats is not None:
             data["repeats"] = repeats
-        if baseline_model is not None and isinstance(data.get("baseline"), dict):
+        if baseline_model is not None:
+            if not isinstance(data.get("baseline"), dict):
+                raise ValueError("--baseline-model requires a 'baseline' object in the suite file.")
             data["baseline"]["model"] = baseline_model
-        if candidate_model is not None and isinstance(data.get("candidate"), dict):
+        if candidate_model is not None:
+            if not isinstance(data.get("candidate"), dict):
+                raise ValueError("--candidate-model requires a 'candidate' object in the suite file.")
             data["candidate"]["model"] = candidate_model
         req = InspectRequest.model_validate(data)
         report = run_upgrade_check(req)
@@ -75,7 +104,11 @@ def inspect(
     md = render_upgrade_markdown(report)
     typer.echo(md)
     if json_out is not None:
-        _write_text(json_out, report.model_dump_json(indent=2) + "\n")
+        try:
+            _write_text(json_out, report.model_dump_json(indent=2) + "\n")
+        except OSError as exc:
+            typer.echo(f"Error writing JSON report to {json_out}: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
 
     if report.gate.verdict != "SHIP":
         raise typer.Exit(code=1)

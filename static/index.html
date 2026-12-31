@@ -150,9 +150,9 @@
 
         <div class="run-meta-row">
           <label class="field">
-            <span>GCP Project ID</span>
-            <input type="text" id="project-input" placeholder="e.g. my-gcp-project-id" required>
-            <small class="field-hint">Vertex AI project used to execute and bill live model calls.</small>
+            <span>GCP Project</span>
+            <input type="text" id="project-input" placeholder="Server-managed (GOOGLE_CLOUD_PROJECT)">
+            <small id="project-hint" class="field-hint">Vertex AI project configured on the server.</small>
           </label>
 
           <label class="field">
@@ -465,6 +465,6 @@
     </p>
   </footer>
 
-  <script type="module" src="/app.js?v=10"></script>
+  <script type="module" src="/app.js?v=12"></script>
 </body>
 </html>
