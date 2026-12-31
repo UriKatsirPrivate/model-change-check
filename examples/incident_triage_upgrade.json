@@ -1,0 +1,122 @@
+{
+  "suite_name": "incident-triage-flash-to-helium",
+  "mode": "vertex_gemini",
+  "location": "global",
+  "repeats": 2,
+  "max_workers": 4,
+  "baseline": {
+    "label": "Baseline",
+    "model": "gemini-3.8-flash",
+    "system_instruction": "You are a concise production incident triage assistant.\nSummarize the incident clearly based only on the provided details.\nReturn a single valid JSON object with keys: service, severity, root_cause, recommended_action.\nseverity must be one of: P0, P1, P2.\nDo not wrap the JSON in markdown fences or add extra commentary."
+  },
+  "candidate": {
+    "label": "Candidate",
+    "model": "gemini-helium",
+    "system_instruction": "You are a concise production incident triage assistant.\nSummarize the incident clearly based only on the provided details.\nPreserve exact service names, deployment revisions, config keys, and HTTP or error codes mentioned in the incident.\nReturn a single valid JSON object with keys: service, severity, root_cause, recommended_action.\nseverity must be one of: P0, P1, P2.\nDo not wrap the JSON in markdown fences or add extra commentary."
+  },
+  "cases": [
+    {
+      "case_id": "chk-01",
+      "group_id": "checkout",
+      "prompt": "checkout-api p99 latency spiked from 180ms to 8.4s after deploy rev-1402 shrunk db_pool_size from 50 to 5. Payments are timing out globally.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["checkout-api", "db_pool_size"]
+    },
+    {
+      "case_id": "chk-02",
+      "group_id": "checkout",
+      "prompt": "checkout-api returned HTTP 504 errors to 38% of mobile clients after rev-1402 exhausted the 5-connection Postgres pool.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["checkout-api", "504"]
+    },
+    {
+      "case_id": "chk-03",
+      "group_id": "checkout",
+      "prompt": "checkout-worker dead-letter queue grew to 14,000 messages after a downstream Stripe webhook timeout increased retry backoff.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["checkout-worker"]
+    },
+    {
+      "case_id": "bil-01",
+      "group_id": "billing",
+      "prompt": "billing-exporter nightly jobs failed with PERMISSION_DENIED because billing-worker lost roles/bigquery.dataEditor in Terraform rev-1601.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["billing-exporter", "PERMISSION_DENIED"]
+    },
+    {
+      "case_id": "bil-02",
+      "group_id": "billing",
+      "prompt": "invoice-pdf-gen hit 100% CPU throttling after rev-1610 removed font-cache memoization on Cloud Run.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["invoice-pdf-gen"]
+    },
+    {
+      "case_id": "bil-03",
+      "group_id": "billing",
+      "prompt": "usage-metering Pub/Sub subscription backlog hit 420k unacked messages after Terraform apply #912 cut ack_deadline from 60s to 10s.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["usage-metering", "ack_deadline"]
+    },
+    {
+      "case_id": "auth-01",
+      "group_id": "auth",
+      "prompt": "auth-gateway pods are OOMKilling under the 256MB cap after rev-1804 introduced an unbounded in-memory session cache.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["auth-gateway", "OOM"]
+    },
+    {
+      "case_id": "auth-02",
+      "group_id": "auth",
+      "prompt": "token-issuer failed JWT verification for 100% of EU requests for 6 minutes after JWKS key rotation dropped the previous public key early.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["token-issuer", "JWKS"]
+    },
+    {
+      "case_id": "auth-03",
+      "group_id": "auth",
+      "prompt": "sso-broker login latency climbed from 90ms to 2.1s when Redis failover promoted a cold replica in us-east1.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["sso-broker", "Redis"]
+    },
+    {
+      "case_id": "cat-01",
+      "group_id": "catalog",
+      "prompt": "catalog-api pods OOMKilled immediately after ENABLE_LOCAL_CATALOG_CACHE=true was enabled without raising the 512Mi memory limit.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["catalog-api", "ENABLE_LOCAL_CATALOG_CACHE"]
+    },
+    {
+      "case_id": "cat-02",
+      "group_id": "catalog",
+      "prompt": "search-indexer returned stale product prices for 45 minutes because Cloud Scheduler paused the hourly delta sync during maintenance.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["search-indexer"]
+    },
+    {
+      "case_id": "cat-03",
+      "group_id": "catalog",
+      "prompt": "inventory-sync dropped 12% of SKU updates after an upstream CSV feed added an unescaped comma in the product description column.",
+      "require_valid_json": true,
+      "expected_json_keys": ["service", "severity", "root_cause", "recommended_action"],
+      "required_substrings": ["inventory-sync"]
+    }
+  ],
+  "gate_config": {
+    "bootstrap_samples": 1000,
+    "seed": 42,
+    "max_hard_invariant_failures": 0,
+    "min_delta": 0.0,
+    "max_regression_ci_low": -0.02
+  }
+}
